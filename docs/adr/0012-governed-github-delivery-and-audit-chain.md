@@ -45,6 +45,12 @@ during audits, four governance controls must bind to those execution receipts:
    `https://api.github.com`, verifies PR head/base/SHA identity against the reviewed
    plan before publishing evidence comments or requesting merge, never stores the
    token or raw provider body, and appends a redacted execution fact to `evidence.jsonl`.
+   The merge preflight counts an approval only from an `OWNER`, `MEMBER` or
+   `COLLABORATOR` whose latest decisive review is `APPROVED` on the exact head SHA,
+   blocks while any reviewer's latest decisive review is `CHANGES_REQUESTED`, refuses a
+   merge-enabled plan with no required checks, and accepts `{ name, appId | appSlug }`
+   required-check entries (alongside plain names) so a same-named job added by the
+   pull request cannot satisfy a check pinned to its reporting GitHub App.
 3. **Continuous drift & polyglot `G3-MUTATION` (`factory/lib/drift.mjs`).** Detect
    unanchored requirements, orphan anchors, untracked source changes, weakened/skipped
    tests, profile/packet drift, and missing tier-3 semantic oracles across all ten

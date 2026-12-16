@@ -193,10 +193,71 @@ test('0.4, 4.3 & 4.4 VitePress config, archived plans, README metrics, CycloneDX
   }
   assert.match(releaseYml, /--provenance/);
   assert.match(releaseYml, /sbom\.cdx\.json/);
+  // Every referenced step output must be defined by an earlier step id (catches accidental deletions like dropping id: meta).
+  const definedIds = new Map();
+  for (const m of releaseYml.matchAll(/^\s+id:\s*([A-Za-z0-9_-]+)\s*$/gm)) definedIds.set(m[1], m.index);
+  for (const m of releaseYml.matchAll(/\$\{\{\s*steps\.([A-Za-z0-9_-]+)\.outputs\./g)) {
+    const defAt = definedIds.get(m[1]);
+    assert.ok(defAt !== undefined && defAt < m.index, `release.yml references steps.${m[1]}.outputs before defining id: ${m[1]}`);
+  }
+  const metaAt = releaseYml.search(/^\s+id:\s*meta\s*$/m);
+  const gateAt = releaseYml.search(/^\s+npm run check\s*$/m);
+  const packAt = releaseYml.search(/npm pack --silent/);
+  const publishAt = releaseYml.search(/^\s+npm publish\b/m);
+  assert.ok(metaAt > 0 && gateAt > metaAt && packAt > gateAt && publishAt > packAt, 'release.yml must verify version/CHANGELOG before npm run check, and gate before pack/publish');
+  assert.match(releaseYml, /CHANGELOG\.md/);
+  assert.match(releaseYml, /sandbox conformance/);
+  assert.match(releaseYml, /NPM_TOKEN secret is not configured/);
+  assert.doesNotMatch(releaseYml, /if:[^\n]*env\.NODE_AUTH_TOKEN\s*!=\s*''/);
 
-  // SECURITY.md documents supported 0.20.x, disclosure SLA, ADR 0011 sandbox & ADR 0012 audit chain
+  // Machine-local agent transcripts are ignored and never tracked in git.
+  const gitignore = readFileSync(path.join(ROOT, '.gitignore'), 'utf8');
+  assert.match(gitignore, /^\.vld\/agent-transcripts\/$/m);
+  const trackedTranscripts = execFileSync('git', ['-C', ROOT, 'ls-files', '--', '.vld/agent-transcripts'], { encoding: 'utf8' }).trim();
+  assert.equal(trackedTranscripts, '', '.vld/agent-transcripts must not be tracked in git');
+
+  // SECURITY.md lists the current package minor as supported (a hard-coded
+  // version here let the policy go stale one release behind), plus ADR 0011/0012.
   const sec = readFileSync(path.join(ROOT, 'SECURITY.md'), 'utf8');
-  assert.match(sec, /0\.20\.x/);
+  const [major, minor] = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')).version.split('.');
+  assert.match(sec, new RegExp(`\\| \`${major}\\.${minor}\\.x\` \\| Yes`), 'SECURITY.md must support the current release line');
   assert.match(sec, /ADR 0011/);
   assert.match(sec, /ADR 0012/);
+});
+
+test('vld migrate never fabricates inferred risk answers for a production profile; it lists them', () => {
+  const tmp = mkdtempSync(path.join(os.tmpdir(), 'vld-migrate-noinfer-'));
+  try {
+    const original = { name: 'legacy', idea: 'An internal payroll export tool for HR staff that replaces hand-built spreadsheets each month.', kind: 'api', stage: 'production', users: { scale: 'small' }, traits: [], risks: { pii: true } };
+    writeFileSync(path.join(tmp, 'profile.json'), JSON.stringify(original, null, 2));
+    const report = migrateProject({ projectDir: tmp, dryRun: false });
+    const action = report.actions.find((a) => a.target === 'profile.json');
+    assert.equal(action.kind, 'needs-answers');
+    assert.ok(action.needsAnswer.includes('risks.payments'));
+    const after = JSON.parse(readFileSync(path.join(tmp, 'profile.json'), 'utf8'));
+    assert.deepEqual(after.risks, { pii: true }, 'no risk value was invented');
+    assert.ok(!JSON.stringify(after.provenance ?? {}).includes('inferred'));
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test('interactive init records provenance only for questions it asked, and asks the rest for production', () => {
+  const run = (stage) => {
+    const tmp = mkdtempSync(path.join(os.tmpdir(), 'vld-init-prov-'));
+    try {
+      const answers = ['shop', 'A storefront for independent bakers to take preorders online instead of phone calls and paper lists.', 'web-app', stage, 'small', 'typescript', '', 'n', 'n', '', 'y', 'n', 'y', 'n'].join('\n') + '\n';
+      const res = spawnSync(process.execPath, [CLI, 'init', tmp, '--interactive'], { input: answers, encoding: 'utf8' });
+      assert.equal(res.status, 0, res.stderr);
+      return JSON.parse(readFileSync(path.join(tmp, 'profile.json'), 'utf8'));
+    } finally {
+      rmSync(tmp, { recursive: true, force: true });
+    }
+  };
+  const mvp = run('mvp');
+  assert.equal(mvp.provenance['risks.multiTenant'], undefined, 'an unasked flag is not a user answer');
+  const prod = run('production');
+  assert.equal(prod.provenance['risks.multiTenant'], 'user');
+  assert.equal(prod.risks.multiTenant, true, 'the production-only question was asked and answered');
+  assert.equal(prod.risks.destructiveWrites, false);
 });

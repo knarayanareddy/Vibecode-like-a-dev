@@ -46,12 +46,48 @@ const RISK_PROMPTS = Object.freeze({
   integrations: 'Does this product call external third-party APIs or receive/send webhooks?'
 });
 
+// Only fields a generated question can ask about are answerable. MCP and the
+// Runtime API are long-running processes: an arbitrary dotted path such as
+// `__proto__.idea` would pollute Object.prototype for every later request, and
+// `scripts.postinstall` would let an answer write any JSON key a caller names.
+const ANSWERABLE_FIELDS = new Set([
+  'name',
+  'idea',
+  'kind',
+  'stage',
+  'users.scale',
+  'traits',
+  'risks',
+  'regulation',
+  'constraints.team',
+  'constraints.weeks',
+  'constraints.stack',
+  'constraints.mustUse'
+]);
+const UNSAFE_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const RULE_ID = /^[A-Za-z0-9][A-Za-z0-9._-]{0,80}$/;
+
+/** True when `field` names a profile question this module can record. */
+export function isAnswerableProfileField(field) {
+  if (typeof field !== 'string' || !field || field.length > 200) return false;
+  if (field.split(/[.:]/).some((part) => UNSAFE_KEYS.has(part))) return false;
+  if (ANSWERABLE_FIELDS.has(field)) return true;
+  if (field.startsWith('risks.')) return RISK_FLAGS.includes(field.slice('risks.'.length));
+  if (field.startsWith('regulation:')) return REGULATIONS.includes(field.slice('regulation:'.length));
+  if (field.startsWith('conflicts.')) {
+    const pair = field.slice('conflicts.'.length).split(':');
+    return pair.length === 2 && pair.every((id) => RULE_ID.test(id));
+  }
+  return false;
+}
+
 function setNestedField(target, fieldPath, value) {
   const parts = fieldPath.split('.');
+  if (parts.some((part) => UNSAFE_KEYS.has(part))) throw new Error(`"${fieldPath}" is not an answerable profile field`);
   let cursor = target;
   for (let i = 0; i < parts.length - 1; i += 1) {
     const key = parts[i];
-    if (!cursor[key] || typeof cursor[key] !== 'object' || Array.isArray(cursor[key])) {
+    if (!Object.hasOwn(cursor, key) || !cursor[key] || typeof cursor[key] !== 'object' || Array.isArray(cursor[key])) {
       cursor[key] = {};
     }
     cursor = cursor[key];
@@ -375,6 +411,9 @@ export function applyProfileAnswer(rawProfile, {
   }
   if (!targetField) {
     throw new Error('applyProfileAnswer requires `field` or `questionId`');
+  }
+  if (!isAnswerableProfileField(targetField)) {
+    throw new Error(`"${String(targetField).slice(0, 80)}" is not an answerable profile field`);
   }
 
   const resolvedId = questionId ?? `q-${targetField.replace(/[^a-z0-9]+/gi, '-').toLowerCase()}`;

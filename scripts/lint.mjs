@@ -90,6 +90,21 @@ if (existsSync(landscape) && lstatSync(landscape).isFile() && /\b\d+(?:\/\d+)? p
   problems.push('docs/LANDSCAPE.md: use generated index/evaluation facts instead of a hand-maintained practice count');
 }
 
+// Machine-local agent transcripts must never be committed (they embed paths and run logs).
+if (existsSync(path.join(ROOT, '.git'))) {
+  try {
+    const trackedTranscripts = execFileSync('git', ['-C', ROOT, 'ls-files', '--', '.vld/agent-transcripts'], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore']
+    }).trim();
+    if (trackedTranscripts) {
+      problems.push(`.vld/agent-transcripts: tracked runtime transcript debris (${trackedTranscripts.split('\n').join(', ')})`);
+    }
+  } catch {
+    // Non-git or unavailable git binary: skip the tracked-file check.
+  }
+}
+
 if (problems.length > 0) {
   for (const problem of problems) console.error(`✗ ${problem}`);
   console.error(`\nFAIL · ${problems.length} problem(s) in ${modules} modules and ${json} JSON files\n`);

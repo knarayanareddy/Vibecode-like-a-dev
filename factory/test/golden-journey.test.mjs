@@ -26,6 +26,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { planMissionDefinitionFromPacket } from '../lib/missions.mjs';
+import { selectSandboxBackend } from '../lib/sandbox/backends.mjs';
 import { applyStorageOverlay } from './fixtures/golden-journey/record.mjs';
 import {
   FIXTURE_DIR,
@@ -50,6 +51,15 @@ function jsonOut(stdout) {
 }
 
 test('P4.1 golden journey: paragraph to PR with receipts and a verified evidence chain', async (t) => {
+  try {
+    selectSandboxBackend({ requested: 'auto', executable: process.execPath, allowChildProcess: true });
+  } catch (error) {
+    if (error?.code === 'SANDBOX_UNAVAILABLE') {
+      t.skip('sandboxed-agent requires an OS sandbox backend that can confine child processes (not available on this host)');
+      return;
+    }
+    throw error;
+  }
   const root = mkdtempSync(path.join(os.tmpdir(), 'vld-golden-journey-'));
   t.after(() => { if (process.env.KEEP_GOLDEN_JOURNEY) console.log(`kept journey project: ${root}`); else rmSync(root, { recursive: true, force: true }); });
   const { project, remote } = await makeProject(root);
@@ -98,7 +108,11 @@ test('P4.1 golden journey: paragraph to PR with receipts and a verified evidence
     ['build', '--mission', 'missions/golden.json', '--adapter', 'sandboxed-agent',
       '--model', 'openai:golden-implementer',
       '--cassette', path.join(CASSETTES, 'implementer'), '--cassette-mode', 'replay',
-      '--test-cmd', JSON.stringify(TEST_CMD), '--json'],
+      '--test-cmd', JSON.stringify(TEST_CMD),
+      // The recorded fixture product predates gate-by-default builds (it has no
+      // README runbook or smoke suite); gates are proven separately, so opt out
+      // explicitly rather than re-record the implementer cassette.
+      '--no-gates', '--json'],
     { cwd: project }
   );
   assert.equal(build.code, 0, `build failed: ${build.stderr}\n${build.stdout.slice(-600)}`);

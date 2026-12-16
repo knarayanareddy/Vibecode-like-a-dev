@@ -94,7 +94,7 @@ test('public platform journey: bundle, module lock, Codex handoff and discovery 
     ['draft-brief', 'Product brief created at docs/product-brief.md with assumptions tied to VLD requirements.'],
     ['approve-brief', 'Accountable owner approved the bounded brief for architecture and delivery work.']
   ]) {
-    const completed = await cli(['workflow', 'complete', 'discovery', step, '--project', project, '--evidence', evidence]);
+    const completed = await cli(['workflow', 'complete', 'discovery', step, '--project', project, '--evidence', evidence, ...(step === 'approve-brief' ? ['--actor', 'product-owner'] : [])]);
     assert.equal(completed.code, 0, completed.stderr);
   }
   const status = await cli(['workflow', 'status', 'discovery', '--project', project, '--json']);

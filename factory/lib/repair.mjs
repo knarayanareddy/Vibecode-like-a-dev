@@ -243,6 +243,14 @@ export function buildRepairPrompt({ packageId, attempt, maxAttempts, diagnosis, 
  *     (`outcome: "cost-ceiling"`, escalated),
  *   - `budgetMs` is exhausted (`outcome: "budget-exhausted"`), or
  *   - `maxRepairs` repairs have run without convergence (`outcome: "exhausted"`).
+ *
+ * Budgets are enforced during and after every attempt, not only between
+ * attempts: each `repair` / re-`verify` callback receives `remainingMs` and an
+ * AbortSignal that fires when the wall-clock budget elapses (or when the
+ * caller's `signal` aborts), and an attempt that finishes past `budgetMs` or
+ * past the cost ceiling is a budget halt even if its verification passed. A
+ * passing initial verification whose initial usage already exceeds the
+ * ceiling is likewise `cost-ceiling`, never `passed-initial`.
  */
 export async function runRepairLoop({
   packageId,
@@ -251,6 +259,7 @@ export async function runRepairLoop({
   budgetMs = 5 * 60 * 1_000,
   budget = null,
   initialUsage = null,
+  signal = null,
   verify,
   repair
 } = {}) {
@@ -259,8 +268,12 @@ export async function runRepairLoop({
   if (!Number.isSafeInteger(maxRepairs) || maxRepairs < 0 || maxRepairs > 5) {
     throw extensionError('maxRepairs must be an integer from 0 to 5', 'INVALID_REPAIR_CONFIG');
   }
+  if (typeof budgetMs !== 'number' || !Number.isFinite(budgetMs) || budgetMs <= 0) {
+    throw extensionError('budgetMs must be a positive finite number', 'INVALID_REPAIR_CONFIG');
+  }
 
   const startedMs = Date.now();
+  const elapsed = () => Math.max(0, Date.now() - startedMs);
   const ledger = [];
   // Package cost ceiling (roadmap P3.4): agent-run receipts (initial run plus
   // every repair attempt) accumulate against the package budget.
@@ -271,8 +284,39 @@ export async function runRepairLoop({
   const overCeiling = () =>
     (budget?.maxTokens !== undefined && spent.tokens > budget.maxTokens) ||
     (budget?.maxCostUsd !== undefined && spent.costUsd > budget.maxCostUsd);
+  const overTime = () => elapsed() >= budgetMs;
 
-  let currentVerification = await verify({ attempt: 0 });
+  let currentVerification = null;
+  const result = (ok, outcome, repairsUsed, extra = {}) => ({
+    ok,
+    outcome,
+    ...extra,
+    repairsUsed,
+    maxRepairs,
+    durationMs: elapsed(),
+    ledger,
+    ledgerDigest: digest(ledger),
+    usage: { totalTokens: spent.tokens, costUsd: spent.costUsd },
+    finalVerification: currentVerification
+  });
+  const costHalt = (repairsUsed) => result(false, 'cost-ceiling', repairsUsed, { escalated: true });
+  const timeHalt = (repairsUsed) => result(false, 'budget-exhausted', repairsUsed);
+
+  // An AbortSignal that fires when the remaining wall-clock budget elapses or
+  // the caller's signal aborts; callers must bound the attempt with it.
+  const attemptScope = () => {
+    const remainingMs = Math.max(1, budgetMs - elapsed());
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new Error('repair budget exhausted')), remainingMs);
+    const signals = [controller.signal, ...(signal ? [signal] : [])];
+    return {
+      remainingMs,
+      signal: signals.length === 1 ? controller.signal : AbortSignal.any(signals),
+      dispose: () => clearTimeout(timer)
+    };
+  };
+
+  currentVerification = await verify({ attempt: 0, signal });
   let currentDiagnosis = currentVerification.ok
     ? { ok: true, retryable: false, failureDigest: digest([]), failingRequirements: [], failingGates: [], failures: [] }
     : classifyVerificationFailures(currentVerification);
@@ -289,62 +333,17 @@ export async function runRepairLoop({
   });
 
   if (currentVerification.ok && currentDiagnosis.ok) {
-    return {
-      ok: true,
-      outcome: 'passed-initial',
-      repairsUsed: 0,
-      maxRepairs,
-      durationMs: Math.max(0, Date.now() - startedMs),
-      ledger,
-      ledgerDigest: digest(ledger),
-      finalVerification: currentVerification
-    };
+    if (overCeiling()) return costHalt(0);
+    return result(true, 'passed-initial', 0);
   }
 
   let previousDigest = currentDiagnosis.failureDigest;
   let previousAttemptDelta = null;
 
   for (let repairIndex = 1; repairIndex <= maxRepairs; repairIndex += 1) {
-    if (!currentDiagnosis.retryable) {
-      return {
-        ok: false,
-        outcome: 'halted-non-retryable',
-        repairsUsed: repairIndex - 1,
-        maxRepairs,
-        durationMs: Math.max(0, Date.now() - startedMs),
-        ledger,
-        ledgerDigest: digest(ledger),
-        usage: { totalTokens: spent.tokens, costUsd: spent.costUsd },
-        finalVerification: currentVerification
-      };
-    }
-    if (Date.now() - startedMs >= budgetMs) {
-      return {
-        ok: false,
-        outcome: 'budget-exhausted',
-        repairsUsed: repairIndex - 1,
-        maxRepairs,
-        durationMs: Math.max(0, Date.now() - startedMs),
-        ledger,
-        ledgerDigest: digest(ledger),
-        usage: { totalTokens: spent.tokens, costUsd: spent.costUsd },
-        finalVerification: currentVerification
-      };
-    }
-    if (overCeiling()) {
-      return {
-        ok: false,
-        outcome: 'cost-ceiling',
-        escalated: true,
-        repairsUsed: repairIndex - 1,
-        maxRepairs,
-        durationMs: Math.max(0, Date.now() - startedMs),
-        ledger,
-        ledgerDigest: digest(ledger),
-        usage: { totalTokens: spent.tokens, costUsd: spent.costUsd },
-        finalVerification: currentVerification
-      };
-    }
+    if (!currentDiagnosis.retryable) return result(false, 'halted-non-retryable', repairIndex - 1);
+    if (overTime()) return timeHalt(repairIndex - 1);
+    if (overCeiling()) return costHalt(repairIndex - 1);
 
     const prompt = buildRepairPrompt({
       packageId,
@@ -356,17 +355,45 @@ export async function runRepairLoop({
       previousAttemptDiff: previousAttemptDelta
     });
     const promptDigest = digest(prompt);
-    const repairResult = await repair({
-      attempt: repairIndex,
-      prompt,
-      promptDigest,
-      diagnosis: currentDiagnosis
-    });
+    const repairScope = attemptScope();
+    let repairResult;
+    try {
+      repairResult = await repair({
+        attempt: repairIndex,
+        prompt,
+        promptDigest,
+        diagnosis: currentDiagnosis,
+        remainingMs: repairScope.remainingMs,
+        signal: repairScope.signal
+      });
+    } finally {
+      repairScope.dispose();
+    }
     spent.tokens += Number(repairResult?.usage?.totalTokens) || 0;
     spent.costUsd += Number(repairResult?.usage?.costUsd) || 0;
     previousAttemptDelta = repairResult?.diffSinceLastAttempt ?? null;
+    const sandboxReceiptDigest = repairResult?.sandboxReceipt?.receiptDigest ?? repairResult?.receiptDigest ?? null;
 
-    currentVerification = await verify({ attempt: repairIndex });
+    // The attempt itself overspent: halt without crediting a verification.
+    if (overTime() || overCeiling()) {
+      ledger.push({
+        attempt: repairIndex,
+        phase: 'repair-over-budget',
+        promptDigest,
+        sandboxReceiptDigest,
+        passed: false,
+        elapsedMs: elapsed(),
+        usage: { totalTokens: spent.tokens, costUsd: spent.costUsd }
+      });
+      return overCeiling() ? costHalt(repairIndex) : timeHalt(repairIndex);
+    }
+
+    const verifyScope = attemptScope();
+    try {
+      currentVerification = await verify({ attempt: repairIndex, remainingMs: verifyScope.remainingMs, signal: verifyScope.signal });
+    } finally {
+      verifyScope.dispose();
+    }
     currentDiagnosis = currentVerification.ok
       ? { ok: true, retryable: false, failureDigest: digest([]), failingRequirements: [], failingGates: [], failures: [] }
       : classifyVerificationFailures(currentVerification);
@@ -375,7 +402,7 @@ export async function runRepairLoop({
       attempt: repairIndex,
       phase: 'repair-and-verify',
       promptDigest,
-      sandboxReceiptDigest: repairResult?.sandboxReceipt?.receiptDigest ?? repairResult?.receiptDigest ?? null,
+      sandboxReceiptDigest,
       passed: Boolean(currentVerification.ok && currentDiagnosis.ok),
       failureDigest: currentDiagnosis.failureDigest,
       failureCount: currentDiagnosis.failures.length,
@@ -384,46 +411,16 @@ export async function runRepairLoop({
       failures: currentDiagnosis.failures
     });
 
-    if (currentVerification.ok && currentDiagnosis.ok) {
-      return {
-        ok: true,
-        outcome: 'converged',
-        repairsUsed: repairIndex,
-        maxRepairs,
-        durationMs: Math.max(0, Date.now() - startedMs),
-        ledger,
-        ledgerDigest: digest(ledger),
-        usage: { totalTokens: spent.tokens, costUsd: spent.costUsd },
-        finalVerification: currentVerification
-      };
-    }
+    // Verification that only finished past the wall-clock budget is not convergence.
+    if (overTime()) return timeHalt(repairIndex);
+
+    if (currentVerification.ok && currentDiagnosis.ok) return result(true, 'converged', repairIndex);
 
     if (currentDiagnosis.failureDigest === previousDigest) {
-      return {
-        ok: false,
-        outcome: 'stuck',
-        escalated: true,
-        repairsUsed: repairIndex,
-        maxRepairs,
-        durationMs: Math.max(0, Date.now() - startedMs),
-        ledger,
-        ledgerDigest: digest(ledger),
-        usage: { totalTokens: spent.tokens, costUsd: spent.costUsd },
-        finalVerification: currentVerification
-      };
+      return result(false, 'stuck', repairIndex, { escalated: true });
     }
     previousDigest = currentDiagnosis.failureDigest;
   }
 
-  return {
-    ok: false,
-    outcome: 'exhausted',
-    repairsUsed: maxRepairs,
-    maxRepairs,
-    durationMs: Math.max(0, Date.now() - startedMs),
-    ledger,
-    ledgerDigest: digest(ledger),
-    usage: { totalTokens: spent.tokens, costUsd: spent.costUsd },
-    finalVerification: currentVerification
-  };
+  return result(false, 'exhausted', maxRepairs);
 }

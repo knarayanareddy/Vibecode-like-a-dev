@@ -170,3 +170,41 @@ test('catalog payload verification binds raw bytes rather than lossy UTF-8 repla
   writeFileSync(cached, Buffer.from([0x81]));
   assert.equal(catalogStatus(project, null, { now: FUTURE }).ok, false, 'same decoded replacement text may not satisfy a raw-byte digest');
 });
+
+test('catalog refresh refuses a rollback to an older signed index, or a changed index at the same version', (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'vld-catalog-rollback-')); t.after(() => rmSync(root, { recursive: true, force: true }));
+  const signer = key(); const trust = rootFixture(root, signer); const source = makeCatalog(root, signer); const project = path.join(root, 'consumer'); mkdirSync(project);
+  trustCatalogRoot({ projectDir: project, rootFile: trust.file, now: FUTURE });
+  addCatalog({ projectDir: project, id: 'team-catalog', repository: `file://${source}`, now: FUTURE });
+  reviseCatalog(source, signer, '# Version two guidance\n\nNewer content.\n');
+  const v2 = previewCatalogRefresh({ projectDir: project, id: 'team-catalog', now: FUTURE });
+  refreshCatalog({ projectDir: project, id: 'team-catalog', acknowledge: v2.next.commit, now: FUTURE });
+
+  // A compromised remote re-serves a still-validly-signed index with an older version.
+  const indexFile = path.join(source, 'catalog-index.json');
+  const { signatures: ignored, ...unsigned } = JSON.parse(readFileSync(indexFile, 'utf8'));
+  writeJson(indexFile, signed({ ...unsigned, version: 1 }, signer.privateKey));
+  git(source, ['add', '.']); git(source, ['-c', 'user.name=VLD Catalog Test', '-c', 'user.email=vld@example.test', 'commit', '-m', 'rollback']);
+  const rollback = previewCatalogRefresh({ projectDir: project, id: 'team-catalog', now: FUTURE });
+  assert.throws(() => refreshCatalog({ projectDir: project, id: 'team-catalog', acknowledge: rollback.next.commit, now: FUTURE }), (error) => error.code === 'CATALOG_ROLLBACK');
+
+  writeJson(indexFile, signed({ ...unsigned, version: 2, expiresAt: '2034-12-31T00:00:00.000Z' }, signer.privateKey));
+  git(source, ['add', '.']); git(source, ['-c', 'user.name=VLD Catalog Test', '-c', 'user.email=vld@example.test', 'commit', '-m', 'same version, different index']);
+  const frozen = previewCatalogRefresh({ projectDir: project, id: 'team-catalog', now: FUTURE });
+  assert.throws(() => refreshCatalog({ projectDir: project, id: 'team-catalog', acknowledge: frozen.next.commit, now: FUTURE }), (error) => error.code === 'CATALOG_ROLLBACK');
+});
+
+test('a catalog root cannot meet its threshold with one key listed under two ids', async (t) => {
+  const { validateCatalogRoot } = await import('../lib/catalog.mjs');
+  const signer = key();
+  const root = {
+    schemaVersion: 1, type: 'vld-catalog-root', version: 1, expiresAt: '2035-01-01T00:00:00.000Z', threshold: 2,
+    keys: [
+      { id: 'publisher-a', algorithm: 'ed25519', publicKey: signer.publicKey, roles: ['root', 'index', 'package'] },
+      { id: 'publisher-b', algorithm: 'ed25519', publicKey: signer.publicKey, roles: ['root', 'index', 'package'] }
+    ]
+  };
+  const result = validateCatalogRoot(root, { now: FUTURE });
+  assert.equal(result.ok, false);
+  assert.match(result.errors.join('\n'), /reuses another key's public key/);
+});

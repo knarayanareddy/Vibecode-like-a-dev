@@ -198,7 +198,7 @@ function mockGitHub({ repoName, candidateSha, targetSha, remoteDraft = false }) 
       return okJson({ check_runs: [{ id: 11, name: 'spec', head_sha: candidateSha, status: 'completed', conclusion: 'success', completed_at: '2026-11-16T00:00:00Z' }] });
     }
     if (init.method === 'GET' && u.pathname.endsWith('/reviews')) {
-      return okJson([{ id: 22, state: 'APPROVED', commit_id: candidateSha, submitted_at: '2026-11-16T00:01:00Z', user: { login: 'alice' } }]);
+      return okJson([{ id: 22, state: 'APPROVED', commit_id: candidateSha, submitted_at: '2026-11-16T00:01:00Z', user: { login: 'alice' }, author_association: 'COLLABORATOR' }]);
     }
     if (init.method === 'PUT' && u.pathname === `/repos/acme/${repoName}/pulls/7/merge`) {
       return okJson({ merged: true, sha: 'f'.repeat(40), message: 'Pull Request successfully merged' });

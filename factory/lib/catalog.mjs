@@ -135,8 +135,13 @@ export function validateCatalogRoot(root, { now = nowIso() } = {}) {
   if (!Number.isSafeInteger(root.threshold) || root.threshold < 1) errors.push('catalog root threshold must be a positive integer');
   if (!Array.isArray(root.keys) || root.keys.length === 0 || root.keys.length > 32) errors.push('catalog root needs a bounded key list');
   const seen = new Set();
+  // One key listed under two ids would satisfy a threshold of two on its own.
+  const material = new Set();
   for (const key of Array.isArray(root.keys) ? root.keys : []) {
     if (!object(key)) { errors.push('catalog root key must be an object'); continue; }
+    const keyMaterial = typeof key.publicKey === 'string' ? key.publicKey.replace(/\s+/g, '') : null;
+    if (keyMaterial && material.has(keyMaterial)) errors.push(`catalog root key "${key.id ?? '?'}" reuses another key's public key; threshold keys must be distinct`);
+    if (keyMaterial) material.add(keyMaterial);
     ensureKnown(key, new Set(['id', 'algorithm', 'publicKey', 'roles']), 'catalog root key', errors);
     if (!ID_PATTERN.test(String(key.id ?? '')) || seen.has(key.id)) errors.push('catalog root keys need unique lowercase ids');
     seen.add(key.id);
@@ -323,6 +328,12 @@ export function addCatalog({ projectDir = '.', id, repository, ref = null, refre
   try {
     cloneCatalog(repository, ref, temporary); const checked = snapshot(temporary, id, trust, timestamp);
     if (expectedCommit && checked.commit !== expectedCommit) throw extensionError(`catalog remote resolved to ${checked.commit}, not acknowledged ${expectedCommit}; run vld catalog diff ${id} again`, 'CATALOG_ACKNOWLEDGEMENT_MISMATCH');
+    // Rollback/freeze protection: a refresh may never move to an older signed index,
+    // nor to a different index that claims the locked version.
+    if (prior && Number.isSafeInteger(prior.indexVersion)) {
+      if (checked.index.version < prior.indexVersion) throw extensionError(`catalog index version ${checked.index.version} is older than the locked version ${prior.indexVersion}; refusing a rollback`, 'CATALOG_ROLLBACK');
+      if (checked.index.version === prior.indexVersion && checked.indexDigest !== prior.indexDigest) throw extensionError(`catalog index changed without a version bump (still ${prior.indexVersion}); refusing`, 'CATALOG_ROLLBACK');
+    }
     if (existsSync(destination)) renameSync(destination, backup); renameSync(temporary, destination);
     const catalogs = loaded.state.catalogs.filter((item) => item.id !== id); catalogs.push(entry({ id, repository, ref, snapshot: checked, rootDigest: trust.digest, acknowledgedCommit: prior ? expectedCommit : null })); catalogs.sort((a, b) => a.id.localeCompare(b.id)); writeManagedJsonAtomic(project, path.relative(project, loaded.file), { schemaVersion: STATE_VERSION, catalogs }, { label: 'catalog state' }); lockWritten = true; rmSync(backup, { recursive: true, force: true });
     return { project, file: loaded.file, refreshed: Boolean(prior), catalog: catalogs.find((item) => item.id === id) };

@@ -36,6 +36,7 @@ import {
 } from '../../packages/analysis/src/index.mjs';
 import { parseMutationReport, runMutationGate } from '../lib/mutation-runner.mjs';
 import { parseTestReport } from '../lib/test-report.mjs';
+import { prepareSandboxedTestCommand, runRepositoryTests } from '../lib/test-runner.mjs';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CLI = path.join(ROOT, 'factory', 'cli.mjs');
@@ -387,6 +388,17 @@ test('thorough quota boundary tests', () => {
   );
   assert.equal(fullVerify.status, 0, fullVerify.stderr || fullVerify.stdout);
   assert.equal(JSON.parse(fullVerify.stdout).verdict, 'mutation-verified');
+
+  // Verify node-permission runs node --test and mutation gate in-process when Node supports test isolation (>= 22.8).
+  const npPrepared = prepareSandboxedTestCommand([process.execPath, '--test'], 'node-test', { backend: 'node-permission' });
+  if (!npPrepared.allowChildProcess) {
+    const npRun = await runRepositoryTests({ repoDir: dir, backend: 'node-permission', writeReport: false });
+    assert.equal(npRun.report.ok, true, JSON.stringify(npRun.report));
+    assert.equal(npRun.report.sandboxBackend, 'node-permission');
+    assert.ok(npRun.report.cases[0]?.file, 'node-permission run must keep TAP test file locations');
+    const npMut = await runMutationGate({ repoDir: dir, tier: 3, backend: 'node-permission', writeReport: false });
+    assert.equal(npMut.ok, true, `node-permission mutation gate failed: ${JSON.stringify(npMut)}`);
+  }
 
   // External mutation report parsers (Stryker, Gremlins, cargo-mutants) + dated waiver
   const stryker = parseMutationReport(

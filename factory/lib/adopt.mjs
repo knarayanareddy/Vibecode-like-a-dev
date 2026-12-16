@@ -778,16 +778,20 @@ function adoptLocalRepo(repoRoot, options = {}) {
   // ---- stage
   let stage = 'prototype';
   let stageWhy = [];
-  if (deploy.length > 0 || (publishable && tests.length > 0)) {
+  // Test tooling in devDependencies or a test script is not evidence that tests
+  // exist (rule 9): claiming production requires test files or test directories.
+  const testEvidence = tests.filter((entry) => /test file\(s\)$|\/$/.test(entry));
+  if (deploy.length > 0 || (publishable && testEvidence.length > 0)) {
     // Live is live: deployment or publication decides the stage. Missing tests are
     // a finding, not a lower stage.
     stage = 'production';
     stageWhy = deploy.length > 0
       ? [`deployment config: ${deploy.slice(0, 2).join(', ')}`]
       : ['publishable package with tests'];
-    if (tests.length > 0) stageWhy.push('tests present');
+    if (testEvidence.length > 0) stageWhy.push(`tests present: ${testEvidence.slice(0, 2).join(', ')}`);
     if (ci.length > 0) stageWhy.push(`CI: ${ci[0]}`);
   } else if (tests.length > 0 || ci.length > 0 || scan.sourceFiles.length > 15) {
+    // Configured test tooling is enough to say the project is past a spike.
     stage = 'mvp';
     stageWhy = tests.length > 0 ? [`tests: ${tests.slice(0, 2).join(', ')}`] : ci.length > 0 ? [`CI: ${ci[0]}`] : [`${scan.sourceFiles.length} source files`];
   } else {

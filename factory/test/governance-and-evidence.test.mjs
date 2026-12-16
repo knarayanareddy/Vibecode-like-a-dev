@@ -458,7 +458,7 @@ test('3.1 & 3.2 Studio approval/queue API, evidence view, ADR 0012, and governed
       }
       if (init.method === 'GET' && u.pathname.endsWith('/reviews')) {
         return okJson([
-          { id: 22, state: 'APPROVED', commit_id: candidateSha, submitted_at: '2026-11-16T00:01:00Z', user: { login: 'alice' } }
+          { id: 22, state: 'APPROVED', commit_id: candidateSha, submitted_at: '2026-11-16T00:01:00Z', user: { login: 'alice' }, author_association: 'COLLABORATOR' }
         ]);
       }
       if (init.method === 'PUT' && u.pathname === '/repos/acme/note-cli/pulls/77/merge') {

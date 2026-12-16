@@ -264,8 +264,8 @@ test('P1.5 production defaulted tier fields blocked, dependent questions unlock 
     jsonrpc: '2.0',
     id: 1,
     method: 'tools/call',
-    params: { name: 'get_questions', arguments: { profilePath: prodFile } }
-  });
+    params: { name: 'get_questions', arguments: { profilePath: 'profile.json' } }
+  }, { root: dir });
   const qData = JSON.parse(qResp.result.content[0].text);
   assert.ok(qData.questions.length >= 1 && qData.questions.length <= 7);
   assert.equal(qData.provenance['risks.pii'], 'user');
@@ -277,9 +277,9 @@ test('P1.5 production defaulted tier fields blocked, dependent questions unlock 
     method: 'tools/call',
     params: {
       name: 'answer',
-      arguments: { profilePath: prodFile, persist: true, field: 'risks.regulated', value: true, actor: 'alice' }
+      arguments: { profilePath: 'profile.json', persist: true, field: 'risks.regulated', value: true, actor: 'alice' }
     }
-  });
+  }, { root: dir });
   const regData = JSON.parse(regAnswer.result.content[0].text);
   assert.equal(regData.provenance['risks.regulated'], 'user');
   assert.ok(
@@ -293,14 +293,14 @@ test('P1.5 production defaulted tier fields blocked, dependent questions unlock 
     jsonrpc: '2.0',
     id: 3,
     method: 'tools/call',
-    params: { name: 'answer', arguments: { profilePath: prodFile, persist: true, field: 'regulation', value: ['soc2'] } }
-  });
+    params: { name: 'answer', arguments: { profilePath: 'profile.json', persist: true, field: 'regulation', value: ['soc2'] } }
+  }, { root: dir });
   handleMessage({
     jsonrpc: '2.0',
     id: 4,
     method: 'tools/call',
-    params: { name: 'answer', arguments: { profilePath: prodFile, persist: true, field: 'users.scale', value: 'small' } }
-  });
+    params: { name: 'answer', arguments: { profilePath: 'profile.json', persist: true, field: 'users.scale', value: 'small' } }
+  }, { root: dir });
   handleMessage({
     jsonrpc: '2.0',
     id: 5,
@@ -308,13 +308,13 @@ test('P1.5 production defaulted tier fields blocked, dependent questions unlock 
     params: {
       name: 'answer',
       arguments: {
-        profilePath: prodFile,
+        profilePath: 'profile.json',
         persist: true,
         field: 'risks',
         value: { payments: false, multiTenant: false, destructiveWrites: false, publicFacing: false, integrations: false }
       }
     }
-  });
+  }, { root: dir });
 
   const passesNow = spawnSync(process.execPath, [CLI, 'plan', prodFile, '--explain'], { encoding: 'utf8' });
   assert.equal(passesNow.status, 0, passesNow.stderr);

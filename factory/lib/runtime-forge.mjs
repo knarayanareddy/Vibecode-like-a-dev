@@ -33,7 +33,8 @@ function baseFromTarget(targetRef) {
 
 function requiredChecks(value) {
   const checks = Array.isArray(value) ? value : typeof value === 'string' ? value.split(',') : [];
-  return checks.map((item) => String(item).trim()).filter(Boolean);
+  // `{ name, appId|appSlug }` entries pin a check to its reporting GitHub App.
+  return checks.map((item) => (item && typeof item === 'object' ? item : String(item).trim())).filter(Boolean);
 }
 
 function safeTitle(value, evidence) {
@@ -258,7 +259,9 @@ export async function executeRuntimeForgePlan({
   }
   const escalation = requiresHumanReview(spec);
   const signoffRequired = evidence.review ? Boolean(evidence.review.requiresHumanSignoff) : escalation.required;
-  if (signoffRequired && !evidence.review?.humanSignoff) {
+  // Own-property read: a polluted Object.prototype must never satisfy sign-off.
+  const signedOff = Boolean(evidence.review) && Object.hasOwn(evidence.review, 'humanSignoff') && Boolean(evidence.review.humanSignoff);
+  if (signoffRequired && !signedOff) {
     throw extensionError(
       `refusing to publish: this packet requires a human sign-off recorded on the independent review (${escalation.reasons.join(', ') || 'escalation packet'})`,
       'FORGE_HUMAN_SIGNOFF_REQUIRED'

@@ -10,10 +10,13 @@
  * the normalized report and the cryptographic sandbox receipt.
  */
 
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { digest, extensionError, stableJson } from './extension-utils.mjs';
+import { selectSandboxBackend } from './sandbox/backends.mjs';
 import { runSandboxed } from './sandbox/index.mjs';
 import { parseTestReport } from './test-report.mjs';
 
@@ -37,6 +40,94 @@ function collectNodeTestFiles(repoDir, rel = '', out = []) {
     }
   }
   return out.sort();
+}
+
+/**
+ * node:test reporter that emits TAP with a `location:` for every test, passing
+ * ones included. Node 22's built-in TAP and JUnit reporters only locate
+ * failures, so a passing test could be matched by name alone, and a same-named
+ * test in another file could prove a dead anchored test.
+ */
+const NODE_LOCATION_REPORTER = `export default async function* vldTapWithLocations(source) {
+  yield 'TAP version 13\\n';
+  const counters = [];
+  for await (const event of source) {
+    if (event.type !== 'test:pass' && event.type !== 'test:fail') continue;
+    const d = event.data ?? {};
+    const nesting = d.nesting ?? 0;
+    counters.length = nesting + 1;
+    counters[nesting] = (counters[nesting] ?? 0) + 1;
+    const pad = '    '.repeat(nesting);
+    const name = String(d.name ?? '').replace(/[\\r\\n]+/g, ' ');
+    const directive = d.skip !== undefined && d.skip !== false ? ' # SKIP' : d.todo !== undefined && d.todo !== false ? ' # TODO' : '';
+    yield pad + (event.type === 'test:pass' ? 'ok ' : 'not ok ') + counters[nesting] + ' - ' + name + directive + '\\n';
+    yield pad + '  ---\\n';
+    if (d.file) yield pad + '  location: ' + JSON.stringify(d.file + ':' + (d.line ?? 1) + ':' + (d.column ?? 1)) + '\\n';
+    yield pad + '  type: ' + JSON.stringify(d.details?.type ?? 'test') + '\\n';
+    if (event.type === 'test:fail') yield pad + '  error: ' + JSON.stringify(String(d.details?.error?.message ?? 'failed').split('\\n')[0]) + '\\n';
+    yield pad + '  ...\\n';
+  }
+}
+`;
+
+const testIsolationFlagCache = new Map();
+
+function nodeTestIsolationFlag(executable) {
+  const key = path.resolve(executable);
+  if (testIsolationFlagCache.has(key)) return testIsolationFlagCache.get(key);
+  let flag = null;
+  try {
+    const help = execFileSync(executable, ['--help'], { encoding: 'utf8', timeout: 3000, stdio: ['ignore', 'pipe', 'ignore'] });
+    if (/--test-isolation\b/.test(help)) flag = '--test-isolation=none';
+    else if (/--experimental-test-isolation\b/.test(help)) flag = '--experimental-test-isolation=none';
+  } catch {
+    flag = null;
+  }
+  testIsolationFlagCache.set(key, flag);
+  return flag;
+}
+
+/**
+ * Keep OS backends running `node --test` normally with child processes. When a
+ * host has only `node-permission` (which cannot safely confine spawned children),
+ * switch `node --test` to in-process isolation (`allowChildProcess: false`) so
+ * the full test suite stays confined without weakening `node-permission`.
+ */
+export function prepareSandboxedTestCommand(command, framework, { backend = 'auto' } = {}) {
+  if (framework !== 'node-test' || !Array.isArray(command) || !command.includes('--test')) {
+    return { command, allowChildProcess: true };
+  }
+  try {
+    selectSandboxBackend({ requested: backend, executable: command[0], allowChildProcess: true });
+    return { command, allowChildProcess: true };
+  } catch {
+    // Fall through to check whether in-process node-permission is viable.
+  }
+  const isoFlag = nodeTestIsolationFlag(command[0]);
+  if (!isoFlag) return { command, allowChildProcess: true };
+  try {
+    const selected = selectSandboxBackend({ requested: backend, executable: command[0], allowChildProcess: false });
+    if (selected?.id !== 'node-permission') return { command, allowChildProcess: true };
+  } catch {
+    return { command, allowChildProcess: true };
+  }
+  if (command.some((arg) => arg.startsWith('--test-isolation') || arg.startsWith('--experimental-test-isolation'))) {
+    return { command, allowChildProcess: false };
+  }
+  const testIdx = command.indexOf('--test');
+  const next = [...command.slice(0, testIdx + 1), isoFlag, ...command.slice(testIdx + 1)];
+  return { command: next, allowChildProcess: false };
+}
+
+function nodeReporterArg(reportTempDir) {
+  if (!reportTempDir) return '--test-reporter=tap';
+  const file = path.join(reportTempDir, 'vld-node-reporter.mjs');
+  writeFileSync(file, NODE_LOCATION_REPORTER, 'utf8');
+  // Realpath + file:// URL avoids macOS /var -> /private/var Seatbelt mismatches
+  // and Windows drive-letter ESM scheme errors (both exit 7 inside node --test).
+  let realFile;
+  try { realFile = realpathSync(file); } catch { realFile = path.resolve(file); }
+  return `--test-reporter=${pathToFileURL(realFile).href}`;
 }
 
 /**
@@ -96,7 +187,7 @@ export function detectTestCommand(repoDir, { reportTempDir = null, explicitComma
       return {
         stack: 'javascript',
         framework: 'node-test',
-        command: [process.execPath, '--test', '--test-concurrency=1', '--test-reporter=tap', ...nodeTestFiles],
+        command: [process.execPath, '--test', '--test-concurrency=1', nodeReporterArg(reportTempDir), ...nodeTestFiles],
         format: 'tap',
         reportFile: null
       };
@@ -109,7 +200,7 @@ export function detectTestCommand(repoDir, { reportTempDir = null, explicitComma
     return {
       stack: 'javascript',
       framework: 'node-test',
-      command: [process.execPath, '--test', '--test-concurrency=1', '--test-reporter=tap', ...bareNodeTests],
+      command: [process.execPath, '--test', '--test-concurrency=1', nodeReporterArg(reportTempDir), ...bareNodeTests],
       format: 'tap',
       reportFile: null
     };
@@ -284,12 +375,14 @@ export async function runRepositoryTests({
     };
 
     let activeCmd = plan.command;
+    const prepared = prepareSandboxedTestCommand(activeCmd, plan.framework, { backend });
+    activeCmd = prepared.command;
     let run = await runSandboxed({
       executable: activeCmd[0],
       args: activeCmd.slice(1),
       workspace: root,
       mode: 'write-workspace',
-      allowChildProcess: true,
+      allowChildProcess: prepared.allowChildProcess,
       backend,
       network: false,
       env: extraEnv,

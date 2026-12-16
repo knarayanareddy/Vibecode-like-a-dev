@@ -355,6 +355,18 @@
         }
       }
     },
+    "retiredRequirementIds": {
+      "description": "Requirement ids retired by an earlier compile (AGENTS.md rule 16). They are never reissued to a different requirement; a returning key regains its own id.",
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^REQ-(?:C\\d{2,}|\\d{3,})$" },
+          "key": { "type": ["string", "null"] }
+        }
+      }
+    },
     "gates": {
       "type": "array",
       "minItems": 1,

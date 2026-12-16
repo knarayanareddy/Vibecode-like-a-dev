@@ -11,12 +11,13 @@
  * has no dependencies, and the surface is small enough to read.
  */
 
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { ROOT, buildIndex, loadIndex } from './indexer.mjs';
 import { buildPlan, loadCatalog, loadPolicy, loadRouting } from './planner.mjs';
 import { normalizeProfile, validateProfile } from './profile.mjs';
-import { applyProfileAnswer, generateProfileQuestions } from './questions.mjs';
+import { applyProfileAnswer, generateProfileQuestions, isAnswerableProfileField } from './questions.mjs';
+import { readProfileJson, safeProfileFile, writeManagedJsonAtomic } from './extension-utils.mjs';
 import { anchorPath, planContract } from './emit/derive.mjs';
 import { PACKAGE_VERSION } from './version.mjs';
 
@@ -439,7 +440,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         profile: { type: 'object', description: 'Raw profile JSON object to inspect.' },
-        profilePath: { type: 'string', description: 'Optional path to profile.json or profile.draft.json.' }
+        profilePath: { type: 'string', description: 'Optional project-relative path to a profile.json or profile.draft.json under the server root (absolute paths, .., symlinks and .vld/ are refused).' }
       }
     }
   },
@@ -450,7 +451,7 @@ const TOOLS = [
       type: 'object',
       properties: {
         profile: { type: 'object', description: 'Raw profile JSON object to update.' },
-        profilePath: { type: 'string', description: 'Optional path to profile.json; persisted when persist=true.' },
+        profilePath: { type: 'string', description: 'Optional project-relative path to a profile.json or profile.draft.json under the server root; persisted when persist=true.' },
         persist: { type: 'boolean', description: 'Write the updated profile back to profilePath.' },
         questionId: { type: 'string' },
         field: { type: 'string' },
@@ -710,30 +711,32 @@ const HANDLERS = {
     };
   },
 
-  get_questions(args) {
+  get_questions(args, context) {
     let raw = args.profile;
     if (!raw && typeof args.profilePath === 'string') {
-      const target = path.resolve(args.profilePath);
-      if (!existsSync(target)) throw new Error(`profile not found: ${target}`);
-      const parsed = JSON.parse(readFileSync(target, 'utf8'));
-      raw = parsed.candidateProfile ?? parsed;
+      const parsed = readProfileJson(safeProfileFile(context.root, args.profilePath, 'get_questions profilePath'), 'get_questions profilePath');
+      raw = parsed?.candidateProfile ?? parsed;
     }
     if (!isPlainObject(raw)) throw new Error('get_questions requires a `profile` object or `profilePath`');
     const today = new Date().toISOString().slice(0, 10);
     return generateProfileQuestions(raw, { referenceDate: today });
   },
 
-  answer(args) {
+  answer(args, context) {
     let raw = args.profile;
-    let targetPath = null;
+    let relative = null;
     if (!raw && typeof args.profilePath === 'string') {
-      targetPath = path.resolve(args.profilePath);
-      if (!existsSync(targetPath)) throw new Error(`profile not found: ${targetPath}`);
-      const parsed = JSON.parse(readFileSync(targetPath, 'utf8'));
-      raw = parsed.candidateProfile ?? parsed;
+      // Paths are relative to the server's project root, never absolute, never
+      // through a symlink, and only ever a profile file (see SECURITY.md).
+      relative = args.profilePath;
+      const parsed = readProfileJson(safeProfileFile(context.root, relative, 'answer profilePath'), 'answer profilePath');
+      raw = parsed?.candidateProfile ?? parsed;
     }
     if (!isPlainObject(raw)) throw new Error('answer requires a `profile` object or `profilePath`');
     if (!args.questionId && !args.field) throw new Error('answer requires `questionId` or `field`');
+    if (args.field !== undefined && !isAnswerableProfileField(args.field)) {
+      throw new Error(`"${String(args.field).slice(0, 80)}" is not an answerable profile field`);
+    }
     const today = new Date().toISOString().slice(0, 10);
     const updated = applyProfileAnswer(raw, {
       questionId: args.questionId ?? null,
@@ -743,8 +746,8 @@ const HANDLERS = {
       actor: args.actor ?? 'mcp:user',
       referenceDate: today
     });
-    if (targetPath && args.persist === true) {
-      writeFileSync(targetPath, `${JSON.stringify(updated.profile, null, 2)}\n`, 'utf8');
+    if (relative && args.persist === true) {
+      writeManagedJsonAtomic(context.root, relative, updated.profile, { mode: 0o644, label: 'answer profilePath' });
     }
     return updated;
   }
@@ -789,7 +792,7 @@ function rpcError(id, code, message, data) {
   return { jsonrpc: '2.0', id, error: { code, message, ...(data ? { data } : {}) } };
 }
 
-export function handleMessage(message) {
+export function handleMessage(message, { root = process.cwd() } = {}) {
   if (!isPlainObject(message) || message.jsonrpc !== '2.0' || typeof message.method !== 'string') {
     return rpcError(null, -32600, 'Invalid Request: expected a JSON-RPC 2.0 object with a string method');
   }
@@ -824,7 +827,7 @@ export function handleMessage(message) {
     if (!handler) return notification ? null : rpcError(id, -32602, `Unknown tool: ${name}`);
     try {
       assertIdeaFor(name, params?.arguments ?? {});
-      const value = handler(params?.arguments ?? {});
+      const value = handler(params?.arguments ?? {}, { root });
       if (notification) return null;
       return rpcResult(id, {
         content: [{ type: 'text', text: JSON.stringify(value, null, 2) }],
@@ -843,7 +846,10 @@ export function handleMessage(message) {
   return rpcError(id, -32601, `Method not found: ${method}`);
 }
 
-export function serve({ input = process.stdin, output = process.stdout } = {}) {
+export function serve({ input = process.stdin, output = process.stdout, root = process.cwd() } = {}) {
+  // The project root is fixed when the server starts: a later chdir or a
+  // caller-supplied path cannot widen what profile tools may read or write.
+  const projectRoot = path.resolve(root);
   let buffer = '';
   let discardingOversizeLine = false;
 
@@ -855,7 +861,7 @@ export function serve({ input = process.stdin, output = process.stdout } = {}) {
     const line = raw.trim();
     if (!line) return;
     try {
-      send(handleMessage(JSON.parse(line)));
+      send(handleMessage(JSON.parse(line), { root: projectRoot }));
     } catch (error) {
       send(rpcError(null, -32700, `Parse error: ${error.message}`));
     }

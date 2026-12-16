@@ -28,6 +28,11 @@ M6 ships a deliberately small local client surface.
 3. The page has a per-response nonce CSP, no external resources, no permissive
    CORS, no cache, no referrer, and uses DOM `textContent` for every Runtime
    field. It never renders agent output or receipt summaries as HTML.
+   The Runtime server answers only a `Host` that is its bound loopback literal or
+   `localhost` on the bound port (421 otherwise, against DNS rebinding) and
+   accepts CORS only from its own Studio origin plus explicitly configured
+   loopback origins. Live event streams are bounded (16 concurrent, 4 per
+   identity, 30-minute lifetime; 429 `RUNTIME_STREAM_LIMIT` when full).
 4. Studio is read-oriented: it displays Runtime packet/policy identities, mission
    package board, dependencies, claims, lease health, bounded agent receipts and
    candidate/verification/review/queue receipts. It can request only the already

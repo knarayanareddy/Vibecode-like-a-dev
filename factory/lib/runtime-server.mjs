@@ -6,12 +6,13 @@
  * a model, runs a command or accepts a caller-selected filesystem path.
  */
 
-import { existsSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import http from 'node:http';
 import path from 'node:path';
 import { randomUUID, timingSafeEqual } from 'node:crypto';
-import { extensionError, ID_PATTERN } from './extension-utils.mjs';
-import { applyProfileAnswer, generateProfileQuestions } from './questions.mjs';
+import { extensionError, ID_PATTERN, readProfileJson, safeProfileFile, writeManagedJsonAtomic } from './extension-utils.mjs';
+import { applyProfileAnswer, generateProfileQuestions, isAnswerableProfileField } from './questions.mjs';
+import { RISK_FLAGS } from './profile.mjs';
 import { assertRuntimeActor } from './runtime-policy.mjs';
 import { assertRuntimeRequest, runtimeFailure, runtimeSuccess } from './runtime-contracts.mjs';
 import { catalogStatus, readCatalogState } from './catalog.mjs';
@@ -45,11 +46,53 @@ function safeTokenEqual(left, right) {
   return a.length === b.length && timingSafeEqual(a, b);
 }
 
-function loopbackOrigin(origin) {
-  if (!origin) return null;
-  let parsed;
-  try { parsed = new URL(origin); } catch { return null; }
-  return (parsed.protocol === 'http:' || parsed.protocol === 'https:') && (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost' || parsed.hostname === '[::1]') ? origin : null;
+const LOOPBACK_ORIGIN_HOSTS = new Set(['127.0.0.1', 'localhost', '[::1]']);
+/** Concurrent SSE streams are bounded; each one polls the ledger. */
+export const RUNTIME_STREAM_LIMITS = Object.freeze({ maxStreams: 16, maxStreamsPerActor: 4, maxLifetimeMs: 30 * 60 * 1000 });
+
+function boundedInteger(value, fallback, min, max, label) {
+  if (value === undefined) return fallback;
+  if (!Number.isSafeInteger(value) || value < min || value > max) throw extensionError(`Runtime API ${label} must be an integer from ${min} to ${max}`, 'INVALID_RUNTIME_REQUEST');
+  return value;
+}
+
+function streamLimits(value) {
+  if (value !== undefined && (!value || typeof value !== 'object' || Array.isArray(value))) throw extensionError('Runtime API streamLimits must be an object', 'INVALID_RUNTIME_REQUEST');
+  const limits = value ?? {};
+  for (const key of Object.keys(limits)) if (!(key in RUNTIME_STREAM_LIMITS)) throw extensionError(`Runtime API streamLimits.${key} is not allowed`, 'INVALID_RUNTIME_REQUEST');
+  const maxStreams = boundedInteger(limits.maxStreams, RUNTIME_STREAM_LIMITS.maxStreams, 1, 256, 'streamLimits.maxStreams');
+  return {
+    maxStreams,
+    maxStreamsPerActor: Math.min(maxStreams, boundedInteger(limits.maxStreamsPerActor, RUNTIME_STREAM_LIMITS.maxStreamsPerActor, 1, 256, 'streamLimits.maxStreamsPerActor')),
+    maxLifetimeMs: boundedInteger(limits.maxLifetimeMs, RUNTIME_STREAM_LIMITS.maxLifetimeMs, 50, 24 * 60 * 60 * 1000, 'streamLimits.maxLifetimeMs')
+  };
+}
+
+/** Explicitly configured extra browser origins must still be exact loopback http(s) origins. */
+function configuredOrigins(values) {
+  if (values === undefined) return [];
+  if (!Array.isArray(values) || values.length > 16) throw extensionError('Runtime API allowedOrigins must be an array of at most 16 origins', 'INVALID_RUNTIME_REQUEST');
+  return values.map((value) => {
+    let parsed;
+    try { parsed = new URL(String(value)); } catch { throw extensionError('Runtime API allowedOrigins entry is not a URL', 'INVALID_RUNTIME_REQUEST'); }
+    if (!['http:', 'https:'].includes(parsed.protocol) || !LOOPBACK_ORIGIN_HOSTS.has(parsed.hostname) || parsed.origin !== String(value)) {
+      throw extensionError('Runtime API allowedOrigins entries must be exact loopback http(s) origins', 'INVALID_RUNTIME_REQUEST');
+    }
+    return parsed.origin;
+  });
+}
+
+/**
+ * Host names and browser origins the bound server answers to. Only the bound
+ * IP literal and `localhost` on the bound port are accepted: a DNS-rebound
+ * name resolving to loopback carries a foreign Host header and is refused.
+ */
+function boundAuthority(server) {
+  const address = server.address();
+  if (!address || typeof address !== 'object') return null;
+  const literal = address.family === 'IPv6' || address.family === 6 ? `[${address.address}]` : address.address;
+  const hosts = new Set([`${literal}:${address.port}`, `localhost:${address.port}`]);
+  return { hosts, origins: new Set([...hosts].map((host) => `http://${host}`)) };
 }
 
 function readBody(request) {
@@ -398,48 +441,66 @@ function dispatch({ request, actor, missionFile, projectDir, close }) {
     case 'get_questions': {
       closedParams(params, new Set(['profileFile']), 'get_questions');
       const rel = typeof params.profileFile === 'string' && params.profileFile ? params.profileFile : 'profile.json';
-      if (path.isAbsolute(rel) || rel.includes('..') || /[\r\n\0]/.test(rel)) {
-        throw extensionError('get_questions profileFile must be a safe relative path inside the project', 'INVALID_RUNTIME_REQUEST');
-      }
-      const target = path.resolve(projectDir, rel);
-      if (!existsSync(target)) {
-        throw extensionError(`profile file not found: ${rel}`, 'INVALID_RUNTIME_REQUEST');
-      }
-      const parsed = JSON.parse(readFileSync(target, 'utf8'));
-      const raw = parsed.candidateProfile ?? parsed;
+      const parsed = readProfileJson(safeProfileFile(projectDir, rel, 'get_questions profileFile'), 'get_questions profileFile');
+      const raw = parsed?.candidateProfile ?? parsed;
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) throw extensionError('get_questions profileFile must contain a JSON object', 'INVALID_PROFILE_JSON');
       return generateProfileQuestions(raw, { referenceDate: new Date().toISOString().slice(0, 10) });
     }
     case 'answer': {
       closedParams(params, new Set(['profileFile', 'questionId', 'field', 'value', 'waive']), 'answer');
+      // Reviewers answer elicitation questions in Studio (see studioCapabilities);
+      // the restrictions below are what keep that from being a file-write primitive.
       if (!['operator', 'reviewer', 'release-approver'].includes(actor.role)) {
         throw extensionError('only an operator, reviewer, or release-approver identity may record profile answers', 'RUNTIME_ACTOR_FORBIDDEN');
       }
       const rel = typeof params.profileFile === 'string' && params.profileFile ? params.profileFile : 'profile.json';
-      if (path.isAbsolute(rel) || rel.includes('..') || /[\r\n\0]/.test(rel)) {
-        throw extensionError('answer profileFile must be a safe relative path inside the project', 'INVALID_RUNTIME_REQUEST');
+      const parsed = readProfileJson(safeProfileFile(projectDir, rel, 'answer profileFile'), 'answer profileFile');
+      const base = parsed?.candidateProfile ?? parsed;
+      if (!base || typeof base !== 'object' || Array.isArray(base)) throw extensionError('answer profileFile must contain a JSON object', 'INVALID_PROFILE_JSON');
+      if (typeof params.field === 'string' && !isAnswerableProfileField(params.field)) {
+        throw extensionError(`"${params.field.slice(0, 80)}" is not an answerable profile field`, 'INVALID_RUNTIME_REQUEST');
       }
-      const target = path.resolve(projectDir, rel);
-      if (!existsSync(target)) {
-        throw extensionError(`profile file not found: ${rel}`, 'INVALID_RUNTIME_REQUEST');
+      const waive = params.waive && typeof params.waive === 'object' && !Array.isArray(params.waive) ? params.waive : null;
+      const today = new Date().toISOString().slice(0, 10);
+      if (waive) {
+        const exp = String(waive.expires ?? '');
+        const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(exp);
+        const parsed = match ? new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3]))) : null;
+        const validCalendarDate =
+          parsed !== null &&
+          parsed.getUTCFullYear() === Number(match[1]) &&
+          parsed.getUTCMonth() === Number(match[2]) - 1 &&
+          parsed.getUTCDate() === Number(match[3]);
+        if (String(waive.reason ?? '').trim().length < 10 || !validCalendarDate || exp < today) {
+          throw extensionError('a risk waiver needs a reason (10+ characters) and a valid non-expired YYYY-MM-DD expiry date', 'RISK_WAIVER_REQUIRED');
+        }
       }
-      const parsed = JSON.parse(readFileSync(target, 'utf8'));
-      const base = parsed.candidateProfile ?? parsed;
-      const result = applyProfileAnswer(base, {
-        questionId: typeof params.questionId === 'string' ? params.questionId : null,
-        field: typeof params.field === 'string' ? params.field : null,
-        value: params.value,
-        waive: params.waive && typeof params.waive === 'object' ? params.waive : null,
-        actor: `${actor.role}:${actor.id}`,
-        referenceDate: new Date().toISOString().slice(0, 10)
-      });
-      writeFileSync(target, `${JSON.stringify(result.profile, null, 2)}\n`, 'utf8');
+      let result;
+      try {
+        result = applyProfileAnswer(base, {
+          questionId: typeof params.questionId === 'string' ? params.questionId : null,
+          field: typeof params.field === 'string' ? params.field : null,
+          value: params.value,
+          waive,
+          actor: `${actor.role}:${actor.id}`,
+          referenceDate: new Date().toISOString().slice(0, 10)
+        });
+      } catch (error) {
+        throw extensionError(String(error?.message ?? 'answer could not be applied'), 'INVALID_RUNTIME_REQUEST');
+      }
+      // A recorded risk is lowered only through a dated waiver, never a bare answer.
+      const lowered = RISK_FLAGS.filter((flag) => base.risks?.[flag] === true && result.profile.risks?.[flag] !== true);
+      if (lowered.length > 0 && !waive) {
+        throw extensionError(`lowering risk flag(s) ${lowered.join(', ')} to false requires a waiver with a reason and expiry`, 'RISK_WAIVER_REQUIRED');
+      }
+      writeManagedJsonAtomic(projectDir, rel, result.profile, { mode: 0o644, label: 'answer profileFile' });
       try {
         appendEvidence({
           projectDir,
           kind: 'profile-answer',
           actor,
           subject: params.field ?? params.questionId ?? rel,
-          payload: { profileFile: rel, field: params.field ?? null, questionId: params.questionId ?? null }
+          payload: { profileFile: rel, field: params.field ?? null, questionId: params.questionId ?? null, ...(waive ? { waived: lowered } : {}) }
         });
       } catch {}
       return result;
@@ -462,15 +523,25 @@ function dispatch({ request, actor, missionFile, projectDir, close }) {
  * Create a server that can bind only a loopback IP. The caller owns `listen` and
  * `close`; generated identity tokens remain only in process memory.
  */
-export function createRuntimeServer({ missionFile, projectDir = '.', host = '127.0.0.1', identities } = {}) {
+export function createRuntimeServer({ missionFile, projectDir = '.', host = '127.0.0.1', identities, allowedOrigins, streamLimits: streamOptions } = {}) {
   if (!LOOPBACK_HOSTS.has(host)) throw extensionError('Runtime API may bind only 127.0.0.1 or ::1', 'RUNTIME_NON_LOOPBACK_BIND');
   if (typeof missionFile !== 'string' || !missionFile) throw extensionError('Runtime API requires a mission file', 'INVALID_RUNTIME_REQUEST');
   const tokens = actorMap(identities ?? { [`runtime-token-${randomUUID()}`]: { role: 'operator', id: 'local-operator' } });
+  const extraOrigins = configuredOrigins(allowedOrigins);
+  const limits = streamLimits(streamOptions);
+  const streams = { total: 0, byActor: new Map() };
   let server;
   server = http.createServer(async (request, response) => {
-    const origin = loopbackOrigin(request.headers.origin);
-    if (request.headers.origin && !origin) {
-      json(response, 403, runtimeFailure(null, extensionError('Runtime API rejects non-loopback browser origins', 'RUNTIME_ORIGIN_FORBIDDEN')));
+    const authority = boundAuthority(server);
+    const requestHost = typeof request.headers.host === 'string' ? request.headers.host.toLowerCase() : '';
+    if (!authority || !authority.hosts.has(requestHost)) {
+      json(response, 421, runtimeFailure(null, extensionError('Runtime API rejects a Host header that is not its bound loopback address', 'RUNTIME_HOST_FORBIDDEN')));
+      return;
+    }
+    const requestOrigin = request.headers.origin;
+    const origin = typeof requestOrigin === 'string' && (authority.origins.has(requestOrigin) || extraOrigins.includes(requestOrigin)) ? requestOrigin : null;
+    if (requestOrigin !== undefined && !origin) {
+      json(response, 403, runtimeFailure(null, extensionError('Runtime API rejects browser origins other than its own Studio', 'RUNTIME_ORIGIN_FORBIDDEN')));
       return;
     }
     if (request.method === 'GET' && (request.url === STUDIO_PATH || request.url === `${STUDIO_PATH}/`)) {
@@ -492,6 +563,16 @@ export function createRuntimeServer({ missionFile, projectDir = '.', host = '127
         json(response, 401, runtimeFailure(null, error), origin);
         return;
       }
+      const actorKey = `${streamActor.role}:${streamActor.id}`;
+      const actorStreams = streams.byActor.get(actorKey) ?? 0;
+      if (streams.total >= limits.maxStreams || actorStreams >= limits.maxStreamsPerActor) {
+        const scope = streams.total >= limits.maxStreams ? `${limits.maxStreams} concurrent event streams` : `${limits.maxStreamsPerActor} concurrent event streams per identity`;
+        response.setHeader('retry-after', '5');
+        json(response, 429, runtimeFailure(null, extensionError(`Runtime API allows at most ${scope}`, 'RUNTIME_STREAM_LIMIT')), origin);
+        return;
+      }
+      streams.total += 1;
+      streams.byActor.set(actorKey, actorStreams + 1);
       response.writeHead(200, {
         'content-type': 'text/event-stream; charset=utf-8',
         'cache-control': 'no-store',
@@ -520,7 +601,26 @@ export function createRuntimeServer({ missionFile, projectDir = '.', host = '127
       tick();
       const poller = setInterval(tick, 300);
       const heartbeat = setInterval(() => write(': ping\n\n'), 15000);
-      request.on('close', () => { closed = true; clearInterval(poller); clearInterval(heartbeat); try { response.end(); } catch {} });
+      // Bound each stream's lifetime; the Studio reconnects with ?after=<sequence>.
+      const lifetime = setTimeout(() => release(), limits.maxLifetimeMs);
+      let released = false;
+      function release() {
+        closed = true;
+        clearInterval(poller);
+        clearInterval(heartbeat);
+        clearTimeout(lifetime);
+        if (!released) {
+          released = true;
+          streams.total -= 1;
+          const remaining = (streams.byActor.get(actorKey) ?? 1) - 1;
+          if (remaining > 0) streams.byActor.set(actorKey, remaining); else streams.byActor.delete(actorKey);
+        }
+        try { response.end(); } catch {}
+      }
+      request.on('close', release);
+      request.on('error', release);
+      response.on('close', release);
+      response.on('error', release);
       return;
     }
     if (request.method !== 'POST' || request.url !== '/v1/runtime') {

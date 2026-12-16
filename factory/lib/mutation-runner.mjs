@@ -28,7 +28,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { stableJson } from './extension-utils.mjs';
 import { runSandboxed } from './sandbox/index.mjs';
-import { detectTestCommand } from './test-runner.mjs';
+import { detectTestCommand, prepareSandboxedTestCommand } from './test-runner.mjs';
 
 export const MUTATION_THRESHOLDS = Object.freeze({
   0: 0,
@@ -332,13 +332,15 @@ export async function runMutationGate({
     const env = { CI: '1', NO_COLOR: '1', PYTHONDONTWRITEBYTECODE: '1', GOCACHE: path.join(workCopy, '.gocache') };
 
     // Verify clean baseline passes before mutating!
-    let activeCmd = runPlan.command;
+    const prepared = prepareSandboxedTestCommand(runPlan.command, runPlan.framework, { backend });
+    let activeCmd = prepared.command;
+    let allowChildProcess = prepared.allowChildProcess;
     let baseline = await runSandboxed({
       executable: activeCmd[0],
       args: activeCmd.slice(1),
       workspace: workCopy,
       mode: 'write-workspace',
-      allowChildProcess: true,
+      allowChildProcess,
       backend,
       network: false,
       env,
@@ -346,12 +348,13 @@ export async function runMutationGate({
     });
     if (baseline.exitCode !== 0 && runPlan.fallbackCommand && /No module named pytest/i.test(`${baseline.stderr}\n${baseline.stdout}`)) {
       activeCmd = runPlan.fallbackCommand;
+      allowChildProcess = true;
       baseline = await runSandboxed({
         executable: activeCmd[0],
         args: activeCmd.slice(1),
         workspace: workCopy,
         mode: 'write-workspace',
-        allowChildProcess: true,
+        allowChildProcess,
         backend,
         network: false,
         env,
@@ -440,7 +443,7 @@ export async function runMutationGate({
           args: activeCmd.slice(1),
           workspace: workCopy,
           mode: 'write-workspace',
-          allowChildProcess: true,
+          allowChildProcess,
           backend,
           network: false,
           env,

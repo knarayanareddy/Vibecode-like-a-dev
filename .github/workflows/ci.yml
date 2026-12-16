@@ -39,9 +39,6 @@ jobs:
           " 2>guard.log && { echo 'guard did not fire'; exit 1; }
           grep -q 'requires Node 22 or newer' guard.log
 
-      - name: Full portable suite on the minimum
-        run: npm test
-
   core:
     name: Linux core specification checks
     runs-on: ubuntu-latest
@@ -224,6 +221,12 @@ jobs:
           npm install --ignore-scripts --prefix "$install" "$tarball" > /dev/null
           vld="$install/node_modules/.bin/vld"
           "$vld" --version
+
+          # The first-run journey exactly as `vld init` prints it.
+          "$vld" init "$work/fresh"
+          "$vld" plan "$work/fresh/profile.json"
+          "$vld" compile "$work/fresh/profile.json" -o "$work/fresh/specs"
+          "$vld" compile --help > /dev/null
 
           cp examples/retro-board/profile.json "$work/profile.json"
           "$vld" compile "$work/profile.json" --out "$work/packet"
@@ -480,13 +483,14 @@ jobs:
   check:
     name: check
     if: ${{ always() }}
-    needs: [core, secret-history, node-22-minimum, integration, packed-distribution, acp-v1-bridge, evaluations, stress, portable-smoke, container-baseline]
+    needs: [minimum-node, core, secret-history, node-22-minimum, integration, packed-distribution, acp-v1-bridge, evaluations, stress, portable-smoke, container-baseline]
     runs-on: ubuntu-latest
     # Bound each deterministic job; action SHA upgrades are reviewed in CONTRIBUTING.md.
     timeout-minutes: 5
     steps:
       - name: Require all validation jobs
         env:
+          MINIMUM_NODE: ${{ needs.minimum-node.result }}
           CORE: ${{ needs.core.result }}
           SECRET_HISTORY: ${{ needs.secret-history.result }}
           NODE_22_MINIMUM: ${{ needs.node-22-minimum.result }}
@@ -498,6 +502,7 @@ jobs:
           PORTABLE: ${{ needs.portable-smoke.result }}
           CONTAINER_BASELINE: ${{ needs.container-baseline.result }}
         run: |
+          test "$MINIMUM_NODE" = success
           test "$CORE" = success
           test "$SECRET_HISTORY" = success
           test "$NODE_22_MINIMUM" = success

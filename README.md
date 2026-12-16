@@ -62,7 +62,7 @@ All numbers are reproduced offline by `npm run eval` and `npm run stress` and ve
 
 ## What to commit from `.vld/`
 
-Commit reviewable configuration and lockfiles (`.vld/modules.json`, `.vld/catalog.json`, `.vld/catalog-root.json`, `.vld/stores.json`, `.vld/workflows/*.json`). Keep ephemeral runtime logs, worktrees, agent caches, and opt-in local telemetry ignored via `.gitignore`. Telemetry (`vld telemetry status`) is **disabled by default** and never makes automatic network calls.
+Commit reviewable configuration and lockfiles (`.vld/modules.json`, `.vld/catalog.json`, `.vld/catalog-root.json`, `.vld/stores.json`, `.vld/workflows/*.json`). Keep ephemeral runtime logs, worktrees, agent caches, `.vld/agent-transcripts/`, and opt-in local telemetry ignored via `.gitignore`. Sandbox receipts and evidence head checkpoints are keyed with a host-held HMAC (`VLD_STATE_DIR`, defaulting to `$XDG_STATE_HOME/vld` or `~/.local/state/vld`), so verification is bound to the originating host unless that state directory is shared. Telemetry (`vld telemetry status`) is **disabled by default** and never makes automatic network calls.
 
 ## Documentation & Examples
 

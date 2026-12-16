@@ -65,7 +65,7 @@ asserts the gap rather than hiding it.
 *Evidence still required:* two agent configurations × 24 tasks × 3 arms × ≥1 seed,
 committed to `docs/results/` with the exact model id, provider token usage, run id and
 packet SHA, reported as **cost per merged task** with confidence intervals. See
-[docs/results/README.md](results/README.md).
+[docs/results/README.md](../results/README.md).
 
 ### BLK-4 — The audience that needs enforcement most cannot use it · **fixed**
 

@@ -243,7 +243,37 @@ function evidenceForManual(evidence) {
   return evidence.trim();
 }
 
-export function completeWorkflowStep({ id, stepId, projectDir = '.', evidence }) {
+const ACTOR = /^[A-Za-z0-9][A-Za-z0-9._@:+\[\]-]{0,119}$/;
+// Runtime roles and the usual agent/bot naming that can never stand in for the
+// accountable human on an approval step (AGENTS.md rule 19).
+const AGENT_ACTOR = /^(?:agent|implementer|runtime|bot|ai|model)(?:[:/._-]|$)|\[bot\]$/i;
+
+function actorFor(actor, step) {
+  if (actor === undefined || actor === null || actor === '') {
+    if (step.type !== 'approval') return null;
+    throw extensionError(`approval step "${step.id}" needs --actor naming the accountable human approver`, 'WORKFLOW_ACTOR_REQUIRED');
+  }
+  if (typeof actor !== 'string' || !ACTOR.test(actor.trim())) {
+    throw extensionError('--actor must be a 1-120 character identity without spaces', 'WORKFLOW_ACTOR_REQUIRED');
+  }
+  return actor.trim();
+}
+
+/** Agent-handoff steps the approval transitively depends on in this run. */
+function precedingHandoffs(workflow, step) {
+  const byId = new Map(workflow.steps.map((entry) => [entry.id, entry]));
+  const seen = new Set();
+  const queue = [...(step.dependsOn ?? [])];
+  while (queue.length > 0) {
+    const id = queue.shift();
+    if (seen.has(id)) continue;
+    seen.add(id);
+    queue.push(...(byId.get(id)?.dependsOn ?? []));
+  }
+  return [...seen].filter((id) => byId.get(id)?.type === 'agent-handoff');
+}
+
+export function completeWorkflowStep({ id, stepId, projectDir = '.', evidence, actor = null }) {
   const project = ensureProjectDir(projectDir);
   const workflow = getWorkflow(id);
   // A handoff is meaningful only while its locked module set still matches the
@@ -258,7 +288,16 @@ export function completeWorkflowStep({ id, stepId, projectDir = '.', evidence })
   const current = stateSteps.find((entry) => entry.id === stepId);
   if (current.status === 'complete') return { project, workflow, file: loaded.file, state: loaded.state, changed: false };
   if (current.status !== 'ready') throw extensionError(`step "${stepId}" is ${current.status}; complete its dependencies first`, 'WORKFLOW_STEP_BLOCKED');
-  loaded.state.steps[stepId] = { status: 'complete', evidence: { type: 'human', note: evidenceForManual(evidence) } };
+  const note = evidenceForManual(evidence);
+  const who = actorFor(actor, step);
+  if (step.type === 'approval') {
+    // An agent can never self-approve: the approver is neither an agent-looking
+    // identity nor whoever completed an agent handoff this approval depends on.
+    if (AGENT_ACTOR.test(who)) throw extensionError(`approval step "${stepId}" cannot be completed by agent identity "${who}"`, 'WORKFLOW_SELF_APPROVAL');
+    const handoff = precedingHandoffs(workflow, step).find((handoffId) => loaded.state.steps[handoffId]?.evidence?.actor === who);
+    if (handoff) throw extensionError(`approval step "${stepId}" cannot be completed by "${who}", who completed agent handoff "${handoff}"`, 'WORKFLOW_SELF_APPROVAL');
+  }
+  loaded.state.steps[stepId] = { status: 'complete', evidence: { type: step.type === 'agent-handoff' ? 'agent-handoff' : 'human', actor: who, note } };
   writeJsonAtomic(loaded.file, loaded.state);
   return { project, workflow, file: loaded.file, state: loaded.state, changed: true };
 }

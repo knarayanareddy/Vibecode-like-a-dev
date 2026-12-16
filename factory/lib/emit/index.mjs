@@ -47,16 +47,43 @@ function packetPlan(plan) {
  * used to emit `node specs/spec-check.mjs`, so an agent following the packet
  * verbatim ran a command against a path that does not exist.
  */
+/**
+ * The repository a path belongs to: the nearest ancestor holding `.git` (a directory,
+ * or the file a linked worktree uses). Packet commands run from there, so labels are
+ * relative to it and independent of the caller's working directory.
+ */
+export function findProjectRoot(start) {
+  let current = path.resolve(start);
+  for (;;) {
+    if (existsSync(path.join(current, '.git'))) return current;
+    const parent = path.dirname(current);
+    if (parent === current) return null;
+    current = parent;
+  }
+}
+
+/** `target` relative to `base` with forward slashes, or null when outside it. */
+export function relativeInside(base, target) {
+  if (!base) return null;
+  const relative = path.relative(base, path.resolve(target));
+  if (relative.startsWith('..') || path.isAbsolute(relative)) return null;
+  return (relative === '' ? '.' : relative).split(path.sep).join('/');
+}
+
 export function packetDirLabel(outDir, override) {
   // Callers that compile into a throwaway directory (packet-sync, tests) still
   // need the *committed* path in the text, so the label is overridable.
   if (typeof override === 'string' && override.trim() !== '') return override.trim().replace(/\\/g, '/').replace(/\/+$/, '');
   if (!outDir) return 'specs';
+  // Rule 1: a packet inside a repository is labelled relative to that repository's
+  // root, so the bytes do not depend on where the command was run from or whether
+  // the path was typed absolute.
+  const fromRoot = relativeInside(findProjectRoot(path.dirname(path.resolve(outDir))), outDir);
+  if (fromRoot) return fromRoot.replace(/\/+$/, '');
   const absolute = path.resolve(outDir).split(path.sep).join('/');
   const relative = path.relative(process.cwd(), path.resolve(outDir)).split(path.sep).join('/');
-  // Outside the repo there is no relative path to embed, so use the absolute one:
-  // it is correct, and visibly unusual. Inside the repo prefer the relative form,
-  // which keeps a committed packet stable across machines and checkouts.
+  // Outside any repository fall back to the working directory, or the absolute
+  // path when the packet is outside it too: correct, and visibly unusual.
   const label = relative.startsWith('..') ? absolute : relative === '' ? '.' : relative;
   return label.replace(/\\/g, '/').replace(/\/+$/, '');
 }

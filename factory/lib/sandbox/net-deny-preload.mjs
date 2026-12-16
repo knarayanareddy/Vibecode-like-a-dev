@@ -190,13 +190,34 @@ tls.connect = denySync('tls.connect');
 https.request = denySync('https.request');
 https.get = denySync('https.get');
 dgram.createSocket = denySync('dgram.createSocket');
-dns.lookup = denySync('dns.lookup');
-dns.resolve = denySync('dns.resolve');
-dns.resolve4 = denySync('dns.resolve4');
-dns.resolve6 = denySync('dns.resolve6');
+// `new dgram.Socket(...)` bypasses createSocket, so deny the socket operations
+// themselves (send/connect/bind) on the prototype every UDP socket shares.
+if (typeof dgram.Socket === 'function') {
+  for (const method of ['send', 'connect', 'bind']) {
+    dgram.Socket.prototype[method] = denySync(`dgram.Socket.${method}`);
+  }
+}
+// Every DNS entry point that can put a query on the wire, on the module and on
+// each Resolver class (`new dns.Resolver().setServers([...])` is otherwise an
+// exfiltration channel to any resolver the agent names).
+const DNS_QUERY = /^(lookup|lookupService|resolve\w*|reverse)$/;
+const denyDnsSurface = (target, label, deny) => {
+  if (!target) return;
+  for (const name of Object.getOwnPropertyNames(target)) {
+    if (DNS_QUERY.test(name) && typeof target[name] === 'function') target[name] = deny(`${label}.${name}`);
+  }
+};
+const denyResolverClass = (Resolver, label, deny) => {
+  if (typeof Resolver !== 'function') return;
+  for (let proto = Resolver.prototype; proto && proto !== Object.prototype; proto = Object.getPrototypeOf(proto)) {
+    denyDnsSurface(proto, label, deny);
+  }
+};
+denyDnsSurface(dns, 'dns', denySync);
+denyResolverClass(dns.Resolver, 'dns.Resolver', denySync);
 if (dns.promises) {
-  dns.promises.lookup = denyAsync('dns.promises.lookup');
-  dns.promises.resolve = denyAsync('dns.promises.resolve');
+  denyDnsSurface(dns.promises, 'dns.promises', denyAsync);
+  denyResolverClass(dns.promises.Resolver, 'dns.promises.Resolver', denyAsync);
 }
 if (typeof globalThis.fetch === 'function') {
   globalThis.fetch = denyAsync('fetch');

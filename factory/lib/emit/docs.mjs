@@ -1416,6 +1416,9 @@ export function manifest(plan, d, { lean = false } = {}) {
     {
       $schema: 'https://raw.githubusercontent.com/knarayanareddy/Vibecode-like-a-dev/main/factory/schema/spec.schema.json',
       schemaVersion: 1,
+      // A lean packet omits the narrative documents and the per-gate mechanism, so
+      // `vld verify` and `vld export` must know which shape they are reading.
+      ...(lean ? { packetType: 'lean' } : {}),
       generatedWith: { tool: 'vibecode-like-a-dev', version: FACTORY_VERSION },
       project: {
         name: plan.profile.name,
@@ -1488,6 +1491,9 @@ export function manifest(plan, d, { lean = false } = {}) {
             origin: primitive.when?.startsWith('overlay:') ? primitive.when : 'router'
           })),
       deferred: plan.deferred,
+      // Requirement ids retired by an earlier compile (rule 16). Present only once
+      // something has been retired, so a first compile is unchanged.
+      ...(plan.retiredRequirementIds?.length ? { retiredRequirementIds: plan.retiredRequirementIds } : {}),
       // Discoverability is an opt-in planning decision. Keep an explicit disabled
       // choice visible in `vld plan`, but do not perturb an otherwise identical
       // packet for profiles that do not enable the contract.
@@ -1519,7 +1525,7 @@ export function manifest(plan, d, { lean = false } = {}) {
       gates: lean
         ? plan.gates.map((gate) => ({ id: gate.id, statement: gate.statement, tier: gate.tier }))
         : plan.gates.map((gate) => {
-            const mechanism = gateMechanism(gate.id);
+            const mechanism = gateMechanism(gate.id, { profile: plan.profile });
             return {
               ...gate,
               enforcement: mechanism

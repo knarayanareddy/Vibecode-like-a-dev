@@ -31,7 +31,21 @@ import { buildIndex } from '../lib/indexer.mjs';
 import { planMissionDefinitionFromPacket } from '../lib/missions.mjs';
 import { buildPlan } from '../lib/planner.mjs';
 import { normalizeProfile } from '../lib/profile.mjs';
+import { selectSandboxBackend } from '../lib/sandbox/backends.mjs';
 import { cleanEnv, startScriptedUpstream } from './fixtures/golden-journey/journey-lib.mjs';
+
+function requireOsSandbox(t) {
+  try {
+    selectSandboxBackend({ requested: 'auto', executable: process.execPath, allowChildProcess: true });
+    return true;
+  } catch (error) {
+    if (error?.code === 'SANDBOX_UNAVAILABLE') {
+      t.skip('sandboxed-agent requires an OS sandbox backend that can confine child processes (not available on this host)');
+      return false;
+    }
+    throw error;
+  }
+}
 
 const execFileAsync = promisify(execFile);
 const IMPLEMENTER = path.join(ROOT, 'factory', 'agents', 'implementer.mjs');
@@ -147,6 +161,7 @@ async function seedProject(t, dir) {
 }
 
 test('4.3 every candidate carries a verifiable provenance block and model evidence entries record it', async (t) => {
+  if (!requireOsSandbox(t)) return;
   const dir = mkdtempSync(path.join(os.tmpdir(), 'vld-p43-prov-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const { proj, testCommand, cassetteDir } = await seedProject(t, dir);
@@ -197,6 +212,7 @@ test('4.3 every candidate carries a verifiable provenance block and model eviden
 });
 
 test('4.3 a mission budget overrun aborts the mission', async (t) => {
+  if (!requireOsSandbox(t)) return;
   const dir = mkdtempSync(path.join(os.tmpdir(), 'vld-p43-budget-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const { proj, testCommand, cassetteDir } = await seedProject(t, dir);
@@ -230,6 +246,7 @@ test('4.3 a mission budget overrun aborts the mission', async (t) => {
 });
 
 test('4.3 the Studio status exposes the cost panel with budget state', async (t) => {
+  if (!requireOsSandbox(t)) return;
   const dir = mkdtempSync(path.join(os.tmpdir(), 'vld-p43-studio-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const { proj, testCommand, cassetteDir } = await seedProject(t, dir);

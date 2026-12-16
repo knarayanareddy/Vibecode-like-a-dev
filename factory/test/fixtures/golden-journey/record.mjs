@@ -120,7 +120,7 @@ export async function recordCassettes() {
         ['build', '--mission', 'missions/golden.json', '--adapter', 'sandboxed-agent',
           '--model', `openai:golden-implementer:${implementerUpstream.url}/v1`,
           '--cassette', path.join(cassettes, 'implementer'), '--cassette-mode', 'record',
-          '--test-cmd', JSON.stringify(TEST_CMD), '--json'],
+          '--test-cmd', JSON.stringify(TEST_CMD), '--no-gates', '--json'],
         {
           cwd: project,
           // OPENAI_API_KEY feeds the loopback model broker's upstream leg; the

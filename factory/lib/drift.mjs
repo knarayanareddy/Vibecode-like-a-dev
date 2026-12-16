@@ -12,7 +12,7 @@ import { appendEvidence } from './evidence.mjs';
 import { digest, ensureProjectDir, extensionError, stableJson } from './extension-utils.mjs';
 
 const canonicalJson = (value) => `${stableJson(value)}\n`;
-import { scanDiffRisks } from './review.mjs';
+import { diffSpecWeakening, GIT_DIFF_MAX_BUFFER, readSpecAtRef, scanDiffRisks } from './review.mjs';
 import { formatAnchorPath, resolveProfileStacks } from './stacks.mjs';
 import { verifyPacket } from './verify.mjs';
 
@@ -37,17 +37,27 @@ export const STACK_MUTATION_RUNNERS = Object.freeze({
   php: { tool: 'Infection', configFile: 'infection.json5', command: 'vendor/bin/infection' }
 });
 
+/**
+ * The diff for a requested window, or `{ error }` when Git cannot produce it.
+ * An unreadable diff must never read as "no risks", so the caller turns the
+ * error into a blocking finding instead of silently skipping every diff check.
+ */
 function safeGitDiff(project, baseRef, headRef) {
   if (!baseRef) return null;
+  const range = headRef ? `${baseRef}..${headRef}` : baseRef;
   try {
-    const range = headRef ? `${baseRef}..${headRef}` : baseRef;
-    return execFileSync('git', ['-C', project, 'diff', '--unified=3', range], {
-      encoding: 'utf8',
-      maxBuffer: 4 * 1024 * 1024,
-      stdio: ['ignore', 'pipe', 'pipe']
-    });
-  } catch {
-    return null;
+    return {
+      text: execFileSync('git', ['-C', project, 'diff', '-M', '--unified=3', range], {
+        encoding: 'utf8',
+        maxBuffer: GIT_DIFF_MAX_BUFFER,
+        stdio: ['ignore', 'pipe', 'pipe']
+      })
+    };
+  } catch (error) {
+    const reason = error?.code === 'ENOBUFS' || /maxBuffer/i.test(String(error?.message))
+      ? `diff exceeds ${GIT_DIFF_MAX_BUFFER} bytes`
+      : String(error?.stderr || error?.message || 'git diff failed').trim().split('\n')[0];
+    return { error: reason, range };
   }
 }
 
@@ -94,9 +104,12 @@ export function detectSpecDrift({
   }
 
   // 3 & 4. Inspect Git diff window if supplied.
-  const diffText = safeGitDiff(project, baseRef, headRef);
+  const diff = safeGitDiff(project, baseRef, headRef);
   let diffSummary = null;
-  if (diffText !== null) {
+  if (diff?.error) {
+    findings.push({ kind: 'diff-unavailable', severity: 'high', detail: `cannot read git diff ${diff.range}: ${diff.error}; diff-based drift checks did not run` });
+  } else if (diff) {
+    const diffText = diff.text;
     const risks = scanDiffRisks(diffText);
     diffSummary = { changedFiles: risks.changedFiles.length, manifestChanges: risks.manifestChanges };
     for (const w of risks.testWeakening) {
@@ -107,6 +120,11 @@ export function detectSpecDrift({
     }
     for (const d of risks.droppedAnchors) {
       findings.push({ kind: 'dropped-anchor', severity: 'high', file: d.file, requirement: d.requirement, detail: `${d.file} dropped anchor for ${d.requirement}` });
+    }
+    // 3b. spec.json edits that relax what CI checks (removed requirement, verify
+    // downgraded from automated, anchors.exclude grown) are drift, not housekeeping.
+    for (const w of diffSpecWeakening(readSpecAtRef(project, packetAbs, baseRef), spec)) {
+      findings.push({ ...w, severity: 'high', file: path.relative(project, specFile).split(path.sep).join('/') });
     }
     const changedSources = risks.changedFiles.filter((f) => SOURCE_FILE_RE.test(f) && !TEST_FILE_RE.test(f) && !DOC_OR_CONFIG_RE.test(f));
     const changedTests = risks.changedFiles.filter((f) => TEST_FILE_RE.test(f));

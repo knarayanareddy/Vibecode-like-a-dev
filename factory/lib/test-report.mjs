@@ -18,6 +18,9 @@
  *   - `static-asserted` / `anchored-only`: anchored test was never observed running
  */
 
+import { existsSync } from 'node:fs';
+import path from 'node:path';
+
 function normalizeSlashes(p) {
   // Node TAP diagnostics can carry single, doubled (YAML-escaped) or mixed
   // backslashes; collapse every separator run so all spellings compare equal.
@@ -25,7 +28,12 @@ function normalizeSlashes(p) {
 }
 
 function normalizeRelFile(raw, repoRoot = '') {
-  let s = normalizeSlashes(String(raw ?? '').trim().replace(/^file:\/\//, ''));
+  let s = String(raw ?? '').trim();
+  if (/^file:\/\//i.test(s)) {
+    s = s.replace(/^file:\/\//i, '');
+    try { s = decodeURIComponent(s); } catch { /* keep the raw spelling */ }
+  }
+  s = normalizeSlashes(s);
   // file:///D:/x strips to /D:/x — drop the phantom leading slash before a drive letter.
   s = s.replace(/^\/(?=[A-Za-z]:\/)/, '');
   if (repoRoot) {
@@ -65,6 +73,13 @@ function parseXmlAttrs(attrSrc) {
   return attrs;
 }
 
+function inferClassnameFile(classname, repoRoot) {
+  if (!classname || !repoRoot || !/^[A-Za-z_][\w.]*$/.test(classname)) return '';
+  const base = classname.replace(/\./g, '/');
+  const candidates = [`${base}.py`, `src/test/java/${base}.java`, `src/test/kotlin/${base}.kt`];
+  return candidates.find((candidate) => existsSync(path.join(repoRoot, candidate))) ?? '';
+}
+
 /** Parse JUnit XML (`pytest --junitxml`, Maven Surefire, Gradle, PHPUnit, RSpec, cargo-nextest). */
 export function parseJunitXml(xmlText, { repoRoot = '' } = {}) {
   const cases = [];
@@ -88,7 +103,10 @@ export function parseJunitXml(xmlText, { repoRoot = '' } = {}) {
       const sa = parseXmlAttrs(skipMatch[1] ?? '');
       message = sa.message || 'test skipped';
     }
-    const rawFile = attrs.file || (attrs.classname ? `${attrs.classname.replace(/\./g, '/')}.py` : '');
+    // `classname` is a dotted module path for pytest but a Java class (Surefire) or a
+    // constant (`classname="test"` from node's junit reporter) elsewhere, so it only
+    // becomes a file when that file exists in the repository.
+    const rawFile = attrs.file || inferClassnameFile(attrs.classname, repoRoot);
     const durationMs = attrs.time ? Math.round(Number(attrs.time) * 1000) : 0;
     cases.push({
       name: normalizeTestName(attrs.name || ''),
@@ -339,7 +357,7 @@ function namesMatch(caseEntry, anchorTestName) {
  * Match a single anchored test location `{ file, testName, startLine, endLine }`
  * against parsed report cases.
  */
-export function matchAnchorExecution(anchor, parsedReport) {
+export function matchAnchorExecution(anchor, parsedReport, { ambiguousNames = null } = {}) {
   const cases = parsedReport?.cases ?? [];
   if (cases.length === 0) return { status: 'not-run', matchedCases: [] };
 
@@ -364,6 +382,11 @@ export function matchAnchorExecution(anchor, parsedReport) {
   // 3. Test name match when runner omits file path (e.g. Go `go test -json` passing tests, plain TAP)
   if (anchor.testName) {
     const byNameOnly = cases.filter((c) => (!c.file || filesMatch(c.file, anchor.file)) && namesMatch(c, anchor.testName));
+    // A location-free entry whose name is declared in more than one test file cannot
+    // say which of them ran, so it proves none of them.
+    if (byNameOnly.length > 0 && ambiguousNames?.has(normalizeTestName(anchor.testName))) {
+      return { status: 'not-run', ambiguous: true, matchedCases: byNameOnly };
+    }
     if (byNameOnly.length > 0) return aggregateMatchedCases(byNameOnly);
   }
 

@@ -82,7 +82,7 @@ test('discovery workflow starts only on explicit execute, runs safe VLD commands
   assert.equal(planned.state.steps.plan.evidence.stdout, undefined, 'runtime state stores a digest, not arbitrary command output');
 
   completeWorkflowStep({ id: 'discovery', stepId: 'draft-brief', projectDir: project, evidence: 'Product brief at docs/product-brief.md links its assumptions to the plan.' });
-  completeWorkflowStep({ id: 'discovery', stepId: 'approve-brief', projectDir: project, evidence: 'Brief approved for architecture work by the accountable product owner.' });
+  completeWorkflowStep({ id: 'discovery', stepId: 'approve-brief', projectDir: project, evidence: 'Brief approved for architecture work by the accountable product owner.', actor: 'product-owner' });
   assert.ok(workflowStatus({ id: 'discovery', projectDir: project }).steps.every((step) => step.status === 'complete'));
 });
 
@@ -93,7 +93,7 @@ test('feature workflow compiles and verifies a real packet, but executable steps
   let result = runWorkflow({ id: 'feature-delivery', projectDir: project, execute: true });
   assert.deepEqual(result.executed.map((entry) => entry.id), ['plan']);
   completeWorkflowStep({ id: 'feature-delivery', stepId: 'design-handoff', projectDir: project, evidence: 'Architecture note identifies boundaries and the testable failure paths.' });
-  completeWorkflowStep({ id: 'feature-delivery', stepId: 'approve-plan', projectDir: project, evidence: 'Implementation plan approved after requirement and risk review.' });
+  completeWorkflowStep({ id: 'feature-delivery', stepId: 'approve-plan', projectDir: project, evidence: 'Implementation plan approved after requirement and risk review.', actor: 'tech-lead' });
 
   result = runWorkflow({ id: 'feature-delivery', projectDir: project, execute: true });
   assert.deepEqual(result.executed.map((entry) => entry.id), ['compile-packet']);
@@ -106,7 +106,7 @@ test('feature workflow compiles and verifies a real packet, but executable steps
   completeWorkflowStep({ id: 'feature-delivery', stepId: 'implement-handoff', projectDir: project, evidence: 'Implementation evidence and requirement anchors were supplied for review.' });
   result = runWorkflow({ id: 'feature-delivery', projectDir: project, execute: true });
   assert.deepEqual(result.executed.map((entry) => entry.id), ['verify-packet']);
-  completeWorkflowStep({ id: 'feature-delivery', stepId: 'review-evidence', projectDir: project, evidence: 'Release reviewer accepted the evidence and recorded residual risk.' });
+  completeWorkflowStep({ id: 'feature-delivery', stepId: 'review-evidence', projectDir: project, evidence: 'Release reviewer accepted the evidence and recorded residual risk.', actor: 'release-reviewer' });
 
   const complete = workflowStatus({ id: 'feature-delivery', projectDir: project });
   assert.ok(complete.steps.every((step) => step.status === 'complete'));

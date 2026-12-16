@@ -196,7 +196,7 @@ export async function runSandboxed({
     : 256 * 1024;
 
   const realWorkspace = realpathSync(workspace);
-  const selected = selectSandboxBackend({ requested: requestedBackend, executable, requireOs, onFallback });
+  const selected = selectSandboxBackend({ requested: requestedBackend, executable, requireOs, onFallback, allowChildProcess });
   const beforeSnap = snapshotWorkspace(realWorkspace);
   const workspaceDigestBefore = workspaceTreeDigest(beforeSnap);
   const cleanEnv = scrubEnvironment(env);

@@ -18,7 +18,6 @@
  *      write a canonical `build-report.json` with a tamper-evident digest.
  */
 
-import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -37,13 +36,22 @@ import { allocateRuntimePackage, initializeRuntime, runtimeStatus } from './runt
 import { runRuntimeAgent } from './runtime-agent.mjs';
 import { submitRuntimeDeliveryCandidate, verifyRuntimeDeliveryCandidateAsync } from './runtime-delivery.mjs';
 import { checkResourceClaims, runSandboxed, workspaceTreeDigest } from './sandbox/index.mjs';
+import { trustedWorktreeGitDir, worktreeGit } from './safe-git.mjs';
 import { verifyPacket } from './verify.mjs';
 import { createWorkspace } from './workspaces.mjs';
 
 export const BUILD_REPORT_SCHEMA_VERSION = 1;
 
-function git(cwd, args) {
-  return execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
+// Git directories resolved from the host repository at allocation time, before any
+// agent ran. Host Git on a worktree never trusts the worktree's own `.git` link
+// (see safe-git.mjs): an agent that rewrites it would otherwise get host execution
+// through core.fsmonitor, hooks, diff drivers or filters.
+const TRUSTED_GIT_DIRS = new Map();
+
+function git(worktree, args) {
+  const gitDir = TRUSTED_GIT_DIRS.get(path.resolve(worktree));
+  if (!gitDir) throw extensionError(`build refused to run Git on unregistered worktree ${worktree}`, 'WORKTREE_GIT_UNTRUSTED');
+  return worktreeGit(worktree, gitDir, args);
 }
 
 function worktreeSnapshotTree(worktree) {
@@ -60,7 +68,7 @@ function captureRepairDelta(worktree, treeBefore, briefPath) {
     if (briefPath && existsSync(briefPath)) rmSync(briefPath, { force: true });
     const treeAfter = worktreeSnapshotTree(worktree);
     if (!treeBefore || !treeAfter || treeBefore === treeAfter) return null;
-    return git(worktree, ['diff', treeBefore, treeAfter]).slice(0, 8000);
+    return git(worktree, ['diff', '--no-ext-diff', '--no-textconv', treeBefore, treeAfter]).slice(0, 8000);
   } catch {
     return null;
   }
@@ -92,7 +100,8 @@ async function verifyPackageWorktree({
   requireOsSandbox,
   testCommand,
   verifyGates,
-  requireAssertions
+  requireAssertions,
+  signal = null
 }) {
   const packetAbs = path.join(worktree, packetRel);
   // Parse `git status --porcelain` defensively: the execSync helper trims the
@@ -102,7 +111,7 @@ async function verifyPackageWorktree({
     .split(/\r?\n/)
     .map((line) => line.replace(/^.{0,2}\s+/, '').trim())
     .filter(Boolean);
-  const committedLines = git(worktree, ['diff', '--name-only', baseCommit])
+  const committedLines = git(worktree, ['diff', '--no-ext-diff', '--name-only', baseCommit])
     .split(/\r?\n/)
     .map((line) => line.trim())
     .filter(Boolean);
@@ -122,6 +131,7 @@ async function verifyPackageWorktree({
     const scArgs = [specCheckFile, '--repo', worktree, '--strict'];
     if (requireAssertions) scArgs.push('--require-assertions');
     specCheckRun = await runSandboxed({
+      signal,
       executable: process.execPath,
       args: scArgs,
       workspace: worktree,
@@ -137,6 +147,7 @@ async function verifyPackageWorktree({
   const gatesFile = path.join(packetAbs, 'enforcement', 'gates.mjs');
   if (verifyGates && existsSync(gatesFile)) {
     gatesRun = await runSandboxed({
+      signal,
       executable: process.execPath,
       args: [gatesFile, '--repo', worktree, '--strict'],
       workspace: worktree,
@@ -151,6 +162,7 @@ async function verifyPackageWorktree({
   let testsRun = null;
   if (testCommand) {
     testsRun = await runSandboxed({
+      signal,
       executable: testCommand.executable,
       args: testCommand.args ?? [],
       workspace: worktree,
@@ -199,7 +211,7 @@ export async function runBuild({
   allowChildProcess = false,
   extraReadPaths = [],
   testCommand = null,
-  verifyGates = false,
+  verifyGates = true,
   requireAssertions = true,
   maxRepairs = 2,
   missionOverrides = null,
@@ -208,7 +220,10 @@ export async function runBuild({
   model = null,
   cassetteDir = null,
   cassetteMode = null,
-  environment = {}
+  environment = {},
+  // Aborting (e.g. on SIGINT) cancels the running agent and every later sandboxed
+  // step, so an interrupted build never leaves a detached agent writing a worktree.
+  signal = null
 } = {}) {
   const project = ensureProjectDir(projectDir);
   const startedMs = Date.now();
@@ -388,6 +403,7 @@ export async function runBuild({
   const buildOne = async (pkg) => {
     const wsRes = createWorkspace({ missionFile: resolvedMissionRel, packageId: pkg.id, projectDir: project });
     const worktree = wsRes.allocation.worktree;
+    TRUSTED_GIT_DIRS.set(path.resolve(worktree), trustedWorktreeGitDir(project, worktree));
     const alloc = allocateRuntimePackage({
       missionFile: resolvedMissionRel,
       packageId: pkg.id,
@@ -401,7 +417,8 @@ export async function runBuild({
       packageId: pkg.id,
       policyFile: agentPolicyRel,
       leaseToken,
-      projectDir: project
+      projectDir: project,
+      signal
     });
 
     if (!agentRunRes.ok) {
@@ -433,7 +450,11 @@ export async function runBuild({
         maxRepairs,
         budget: pkg.budget ?? mission.budget ?? null,
         initialUsage: agentRunRes.agentRun?.usage ?? null,
-        verify: async () => verifyPackageWorktree({
+        signal,
+        // Each verify/repair attempt gets an AbortSignal bound to the remaining
+        // repair budget (and the build signal); the loop halts on overspend.
+        verify: async ({ signal: attemptSignal = signal } = {}) => verifyPackageWorktree({
+          signal: attemptSignal,
           worktree,
           packetRel,
           resourceClaims: pkg.resourceClaims?.paths ?? [],
@@ -444,7 +465,12 @@ export async function runBuild({
           verifyGates,
           requireAssertions
         }),
-        repair: async ({ attempt, prompt }) => {
+        repair: async ({ attempt, prompt, signal: attemptSignal = signal, remainingMs = null }) => {
+          const boundedLimits = (limits = {}) => {
+            if (!Number.isFinite(remainingMs)) return limits;
+            const cap = Math.max(100, Math.floor(remainingMs)); // agent-policy minimum
+            return { ...limits, durationMs: Math.min(Number.isSafeInteger(limits.durationMs) ? limits.durationMs : cap, cap) };
+          };
           const treeBefore = worktreeSnapshotTree(worktree);
           writeFileSync(repairBriefPath, prompt, 'utf8');
           try {
@@ -460,8 +486,10 @@ export async function runBuild({
                   resourceClaims: pkg.resourceClaims?.paths ?? [],
                   workspace: worktree
                 },
+                signal: attemptSignal,
                 policy: {
                   ...agentPolicy,
+                  limits: boundedLimits(agentPolicy.limits),
                   environment: {
                     ...agentPolicy.environment,
                     VLD_REPAIR_ATTEMPT: String(attempt),
@@ -476,22 +504,27 @@ export async function runBuild({
                 );
               }
               if (execution.transcriptDigest) {
+                // Agent-controlled source: never follows symlinks/hardlinks;
+                // every component below the worktree must be a real directory.
                 harvestTranscripts({
+                  root: worktree,
                   from: path.join(worktree, '.vld', 'agent-transcripts'),
                   to: path.join(project, '.vld', 'agent-transcripts'),
                   runId: `repair-${pkg.id}-a${attempt}`
                 });
               }
+              const diffSinceLastAttempt = captureRepairDelta(worktree, treeBefore, repairBriefPath);
               latestSandboxAfterDigest = workspaceTreeDigest(worktree);
               return {
                 sandboxReceipt: execution.sandboxReceipt,
                 receiptDigest: execution.sandboxReceipt.receiptDigest,
                 transcriptDigest: execution.transcriptDigest,
                 usage: execution.usage ?? null,
-                diffSinceLastAttempt: captureRepairDelta(worktree, treeBefore, repairBriefPath)
+                diffSinceLastAttempt
               };
             }
             const run = await runSandboxed({
+              signal: attemptSignal,
               executable: agentPolicy.command.executable,
               args: agentPolicy.command.args,
               workspace: worktree,
@@ -510,14 +543,15 @@ export async function runBuild({
                 VLD_REPAIR_ATTEMPT: String(attempt),
                 VLD_REPAIR_BRIEF: '.vld-repair-brief.md'
               },
-              limits: agentPolicy.limits
+              limits: boundedLimits(agentPolicy.limits)
             });
+            const diffSinceLastAttempt = captureRepairDelta(worktree, treeBefore, repairBriefPath);
             latestSandboxAfterDigest = workspaceTreeDigest(worktree);
             return {
               sandboxReceipt: run.receipt,
               receiptDigest: run.receipt.receiptDigest,
               usage: null,
-              diffSinceLastAttempt: captureRepairDelta(worktree, treeBefore, repairBriefPath)
+              diffSinceLastAttempt
             };
           } finally {
             if (existsSync(repairBriefPath)) rmSync(repairBriefPath, { force: true });
@@ -548,6 +582,13 @@ export async function runBuild({
           }
         };
       }
+    }
+
+    // A repaired candidate cannot use the agent run's receipt at submission, so bind it
+    // here: the tree being committed must be exactly the tree the last sandboxed
+    // repair attempt left (anything that changed it afterwards is unattested).
+    if (repairOutcome && repairOutcome.repairsUsed > 0 && latestSandboxAfterDigest && workspaceTreeDigest(worktree) !== latestSandboxAfterDigest) {
+      throw extensionError(`work package "${pkg.id}" changed after its last attested repair run`, 'SANDBOX_RECEIPT_MISMATCH');
     }
 
     // Commit any clean in-scope workspace changes onto the isolated package branch.

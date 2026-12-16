@@ -12,7 +12,7 @@ import { emitPacket } from './emit/index.mjs';
 import { appendEvidence } from './evidence.mjs';
 import { loadIndex } from './indexer.mjs';
 import { buildPlan, loadPolicy } from './planner.mjs';
-import { defaultedProductionTierFields, loadProfile, normalizeProfile, RISK_FLAGS } from './profile.mjs';
+import { defaultedProductionTierFields, loadProfile, normalizeProfile } from './profile.mjs';
 import { scanRiskHints } from './risk-hints.mjs';
 import { PACKAGE_VERSION } from './version.mjs';
 
@@ -104,37 +104,17 @@ export function migrateProject({
       }
     }
 
-    // Roadmap P1.5: fill explicit boolean values + provenance for legacy production
-    // profiles that previously relied on implicit `false` defaults.
-    if (updated.stage === 'production') {
-      const stillDefault = defaultedProductionTierFields(updated);
-      if (stillDefault.length > 0) {
-        if (!updated.risks || typeof updated.risks !== 'object') updated.risks = {};
-        if (!updated.users || typeof updated.users !== 'object') updated.users = {};
-        if (!updated.provenance || typeof updated.provenance !== 'object') updated.provenance = {};
-        for (const field of stillDefault) {
-          if (field === 'users.scale') {
-            updated.users.scale = updated.users.scale ?? 'small';
-            updated.provenance['users.scale'] = 'inferred';
-            changes.push(`materialized defaulted production field users.scale="${updated.users.scale}" (provenance=inferred)`);
-          } else if (field.startsWith('risks.')) {
-            const flag = field.slice('risks.'.length);
-            if (RISK_FLAGS.includes(flag) && !(flag in updated.risks)) {
-              const isWaived = Array.isArray(updated.riskWaivers) && updated.riskWaivers.some((w) => w.flag === flag);
-              updated.risks[flag] = false;
-              updated.provenance[field] = isWaived ? 'waived' : 'inferred';
-              changes.push(`materialized defaulted production field ${field}=false (provenance=${updated.provenance[field]})`);
-            }
-          }
-        }
-      }
-    }
-
+    // Roadmap P1.5: a legacy production profile that relied on implicit `false`
+    // defaults must get explicit answers. Migration cannot know them (rule 9: never
+    // infer risk without evidence), so it lists what a human has to decide instead
+    // of writing `false` with an "inferred" provenance that would launder the gap
+    // past the strict compile guard.
+    const needsAnswer = updated.stage === 'production' ? defaultedProductionTierFields(updated) : [];
     if (changes.length > 0) {
       writeWithBackup(profPath, `${JSON.stringify(updated, null, 2)}\n`, dryRun);
-      actions.push({ target: profileFile, kind: 'profile-upgraded', changes, backup: dryRun ? null : `${profileFile}.bak` });
+      actions.push({ target: profileFile, kind: 'profile-upgraded', changes, needsAnswer, backup: dryRun ? null : `${profileFile}.bak` });
     } else {
-      actions.push({ target: profileFile, kind: 'up-to-date', changes: [] });
+      actions.push({ target: profileFile, kind: needsAnswer.length ? 'needs-answers' : 'up-to-date', changes: [], needsAnswer });
     }
   }
 
@@ -225,7 +205,8 @@ export function migrateProject({
     }
   }
 
-  const changedCount = actions.filter((a) => a.kind !== 'up-to-date').length;
+  const changed = (a) => a.kind !== 'up-to-date' && a.kind !== 'needs-answers';
+  const changedCount = actions.filter(changed).length;
   if (!dryRun && recordEvidence && changedCount > 0) {
     try {
       appendEvidence({
@@ -236,7 +217,7 @@ export function migrateProject({
         payload: {
           targetVersion: PACKAGE_VERSION,
           changedCount,
-          targets: actions.filter((a) => a.kind !== 'up-to-date').map((a) => a.target)
+          targets: actions.filter(changed).map((a) => a.target)
         }
       });
     } catch {}

@@ -392,3 +392,111 @@ test('adopt returns a non-zero exit when the requested profile output is refused
   assert.match(result.stderr, /profile not written: .*already exists/);
   assert.equal(readFileSync(output, 'utf8'), '{"preserve":"this existing profile"}\n');
 });
+
+test('non-interactive init writes a profile that plan and compile accept as-is', async (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'vld-init-journey-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const init = await cli(['init', path.join(dir, 'demo')]);
+  assert.equal(init.code, 0, init.stderr);
+  const profile = path.join(dir, 'demo', 'profile.json');
+  assert.ok(JSON.parse(readFileSync(profile, 'utf8')).$help, 'the template keeps its enum reference for the human');
+  const plan = await cli(['plan', profile]);
+  assert.equal(plan.code, 0, plan.stderr);
+  const compile = await cli(['compile', profile, '-o', path.join(dir, 'specs')]);
+  assert.equal(compile.code, 0, compile.stderr);
+  assert.doesNotMatch(readFileSync(path.join(dir, 'specs', 'spec.json'), 'utf8'), /\$help/);
+});
+
+test('malformed profile JSON is a clean usage error, not a stack trace', async (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'vld-bad-json-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const bad = path.join(dir, 'bad.json');
+  writeFileSync(bad, '{bad');
+  for (const args of [['plan', bad], ['compile', bad, '-o', path.join(dir, 'out')]]) {
+    const result = await cli(args);
+    assert.equal(result.code, 2, `${args[0]} exits 2`);
+    assert.match(result.stderr, /Could not read profile/);
+    assert.doesNotMatch(result.stderr, /\bat .*\.mjs:\d+/, 'no stack frames');
+  }
+});
+
+test('per-command help and the version alias exit 0', async () => {
+  for (const args of [['compile', '--help'], ['verify', '-h'], ['help', 'plan']]) {
+    const result = await cli(args);
+    assert.equal(result.code, 0, `${args.join(' ')}: ${result.stderr}`);
+    assert.match(result.stdout, new RegExp(`vld ${args[0] === 'help' ? args[1] : args[0]} `));
+  }
+  const unknown = await cli(['help', 'no-such-command']);
+  assert.equal(unknown.code, 2);
+  const version = await cli(['version']);
+  assert.equal(version.code, 0);
+  assert.match(version.stdout, /^vibecode-like-a-dev \d+\.\d+\.\d+/);
+});
+
+test('rule 16: a retired requirement id is never recycled, however many recompiles later', async (t) => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'vld-retired-ids-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const profileFile = path.join(dir, 'profile.json');
+  const packet = path.join(dir, 'specs');
+  const rules = {
+    a: 'When an operator exports balances, the ledger shall derive them from posted entries only.',
+    b: 'When a refund exceeds the original charge, the ledger shall reject the refund.',
+    c: 'When a payout is scheduled, the ledger shall hold it until the settlement window closes.',
+    d: 'When an account is frozen, the ledger shall refuse every new debit against it.'
+  };
+  const write = (list) => writeFileSync(profileFile, JSON.stringify({ ...PROFILE, name: 'retired-ids', rules: list }));
+  const compile = async () => {
+    const result = await cli(['compile', profileFile, '-o', packet, '--force', '--advisory']);
+    assert.equal(result.code, 0, result.stderr);
+    return JSON.parse(readFileSync(path.join(packet, 'spec.json'), 'utf8'));
+  };
+  const idOf = (spec, text) => spec.requirements.find((r) => r.statement?.includes(text.slice(5, 40)))?.id;
+
+  write([rules.a, rules.b, rules.c]);
+  const first = await compile();
+  assert.equal(first.retiredRequirementIds, undefined, 'a first compile carries no retirement list');
+  const retiredId = idOf(first, rules.c);
+  assert.match(retiredId, /^REQ-C\d{2}$/);
+
+  write([rules.a, rules.b]);
+  const second = await compile();
+  assert.deepEqual(second.retiredRequirementIds.map((entry) => entry.id), [retiredId]);
+  // The compile that drops a rule records it under history.dropped once; after that
+  // a no-op recompile must be byte-identical and still carry the retirement.
+  const third = await compile();
+  assert.deepEqual(third.retiredRequirementIds.map((entry) => entry.id), [retiredId]);
+  const bytes = readFileSync(path.join(packet, 'spec.json'), 'utf8');
+  await compile();
+  assert.equal(readFileSync(path.join(packet, 'spec.json'), 'utf8'), bytes, 'a no-op recompile is byte-identical');
+
+  write([rules.a, rules.b, rules.d]);
+  const fourth = await compile();
+  const newId = idOf(fourth, rules.d);
+  assert.ok(newId, 'the new rule compiled');
+  assert.notEqual(newId, retiredId, 'a new rule must not inherit a retired id');
+  assert.ok(fourth.retiredRequirementIds.some((entry) => entry.id === retiredId), 'the retirement survives');
+
+  write([rules.a, rules.b, rules.c, rules.d]);
+  const fifth = await compile();
+  assert.equal(idOf(fifth, rules.c), retiredId, 'a returning rule gets its own id back');
+  assert.ok(!(fifth.retiredRequirementIds ?? []).some((entry) => entry.id === retiredId));
+});
+
+test('rule 1: inside a repository the packet bytes do not depend on the working directory or path spelling', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'vld-cwd-indep-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  execFileSync('git', ['init', '-q', root]);
+  mkdirSync(path.join(root, 'nested'));
+  writeFileSync(path.join(root, 'profile.json'), JSON.stringify(PROFILE));
+  const fromRoot = await cli(['compile', 'profile.json', '-o', 'specs'], { cwd: root });
+  assert.equal(fromRoot.code, 0, fromRoot.stderr);
+  const expected = readFileSync(path.join(root, 'specs', 'spec.json'), 'utf8');
+  assert.match(expected, /"profile": "profile.json"/);
+  assert.match(expected, /"packetDir": "specs"/);
+
+  rmSync(path.join(root, 'specs'), { recursive: true, force: true });
+  const elsewhere = await cli(['compile', path.join(root, 'profile.json'), '-o', path.join(root, 'specs')], { cwd: path.join(root, 'nested') });
+  assert.equal(elsewhere.code, 0, elsewhere.stderr);
+  assert.equal(readFileSync(path.join(root, 'specs', 'spec.json'), 'utf8'), expected, 'absolute paths from a subdirectory produce the same packet');
+  assert.doesNotMatch(expected, new RegExp(root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')), 'no machine path leaks into the packet');
+});

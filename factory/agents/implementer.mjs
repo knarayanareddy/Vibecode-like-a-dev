@@ -15,8 +15,9 @@
  */
 
 import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { createModelClient } from '../lib/model-client.mjs';
 import {
   computeTranscriptDigest,
@@ -143,6 +144,16 @@ function truncate(text, limit = MAX_RESULT_CHARS) {
 }
 
 /**
+ * The executable as the model sees it. Host-specific spellings are folded so the
+ * prompt (and therefore every cassette digest) is identical across platforms and
+ * distributions: `node.exe`, `nodejs`, `node-22` and `node22` all render as `node`.
+ */
+export function displayExecutable(executable) {
+  const base = String(executable ?? '').split(/[\\/]/).pop().replace(/\.(?:exe|cmd|bat)$/i, '');
+  return /^node(?:js)?(?:-?\d+(?:\.\d+)*)?$/i.test(base) ? 'node' : base;
+}
+
+/**
  * Strip wall-clock nondeterminism from test/tool output so a recorded cassette
  * conversation replays byte-identically (the request digest covers messages).
  */
@@ -152,7 +163,9 @@ export function normalizeToolOutput(text) {
     .replace(/^\(node:\d+\) \[MODULE_TYPELESS_PACKAGE_JSON\][^\n]*\n?/gm, '')
     .replace(/^Reparsing as ES module because module syntax was detected\.[^\n]*\n?/gm, '')
     .replace(/^To eliminate this warning, add "type": "module" to [^\n]*\n?/gm, '')
-    .replace(/^\(Use `node --trace-warnings[^\n]*\n?/gm, '')
+    // The hint names the running binary, which is `node`, `node.exe`, `nodejs` or a
+    // versioned distro name such as `node-22` depending on the host.
+    .replace(/^\(Use `[^`\s]+ --trace-warnings[^\n]*\n?/gm, '')
     .replace(/\(node:\d+\)/g, '(node:0)')
     .replace(/duration_ms:?\s+[0-9.]+/g, 'duration_ms: 0')
     .replace(/^# (?:start|end|duration)[^\n]*\n?/gm, '')
@@ -347,7 +360,7 @@ async function main() {
     '',
     `Write globs: ${writeGlobs.join(', ')}`,
     `Allow-listed commands: ${allowCmds.length ? allowCmds.join(' | ') : '(none)'}`,
-    `Test command: ${testCmd ? `${path.basename(testCmd.executable).replace(/\.(?:exe|cmd|bat)$/i, '')} ${testCmd.args.join(' ')}` : '(none declared)'}`
+    `Test command: ${testCmd ? `${displayExecutable(testCmd.executable)} ${testCmd.args.join(' ')}` : '(none declared)'}`
   ].join('\n');
 
   // ---- Model client (broker env or cassette supplied by the adapter) --------
@@ -533,7 +546,17 @@ async function main() {
   }
 }
 
-main().catch((error) => {
-  process.stderr.write(`implementer crashed: ${String(error?.stack ?? error)}\n`);
-  process.exitCode = 3;
-});
+// Run only as an entry point, so helpers such as normalizeToolOutput can be imported.
+const invokedDirectly = (() => {
+  try {
+    return Boolean(process.argv[1]) && realpathSync(process.argv[1]) === realpathSync(fileURLToPath(import.meta.url));
+  } catch {
+    return false;
+  }
+})();
+if (invokedDirectly) {
+  main().catch((error) => {
+    process.stderr.write(`implementer crashed: ${String(error?.stack ?? error)}\n`);
+    process.exitCode = 3;
+  });
+}

@@ -86,7 +86,10 @@ const PROFILE_KEYS = new Set([
   'rules',
   'vocabulary',
   '$comment',
-  '$adopted'
+  '$adopted',
+  // `vld init` writes a `$help` block listing the allowed enum values; it is
+  // documentation for the human editing the file and never drives a decision.
+  '$help'
 ]);
 const VOCABULARY_KEYS = new Set(['forbidden', 'affirmed']);
 const USER_KEYS = new Set(['scale']);
@@ -347,6 +350,7 @@ export function validateProfile(profile) {
   // Adoption records inference provenance under these namespaced metadata fields.
   // They are deliberately not router inputs, but must retain basic safe shapes.
   if ('$comment' in profile && typeof profile.$comment !== 'string') errors.push('profile.$comment: must be a string');
+  if ('$help' in profile && (!profile.$help || typeof profile.$help !== 'object' || Array.isArray(profile.$help))) errors.push('profile.$help: must be an object');
   if ('$adopted' in profile && (!profile.$adopted || typeof profile.$adopted !== 'object' || Array.isArray(profile.$adopted))) errors.push('profile.$adopted: must be an object');
 
   if (!profile.name || !ID_PATTERN.test(profile.name)) {

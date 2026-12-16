@@ -68,6 +68,78 @@ function commandRuns(bin, args, timeout = 3000, options = {}) {
   }
 }
 
+function commandOutput(bin, args, timeout = 3000) {
+  if (!bin) return null;
+  try {
+    return execFileSync(bin, args, { stdio: ['ignore', 'pipe', 'ignore'], timeout, encoding: 'utf8' });
+  } catch {
+    return null;
+  }
+}
+
+/** Non-root uid:gid used inside containers run by a rootful engine. */
+function invokingUserSpec() {
+  const uid = typeof process.getuid === 'function' ? process.getuid() : null;
+  const gid = typeof process.getgid === 'function' ? process.getgid() : null;
+  // Never map to container root; without a POSIX uid fall back to `nobody`.
+  if (!Number.isSafeInteger(uid) || !Number.isSafeInteger(gid) || uid === 0) return '65534:65534';
+  return `${uid}:${gid}`;
+}
+
+/**
+ * Determine whether an OCI engine runs rootless. Podman reports
+ * `{{.Host.Security.Rootless}}`; Docker lists `name=rootless` in
+ * `{{json .SecurityOptions}}`. `run(bin, args)` returns stdout or null and is
+ * injectable for tests. Returns `{ engine, rootless: true|false|null, evidence }`.
+ */
+export function inspectOciEngine(bin, { run = commandOutput } = {}) {
+  const engine = path.basename(String(bin ?? '')).replace(/\.exe$/i, '') || 'oci';
+  const podmanOut = run(bin, ['info', '--format', '{{.Host.Security.Rootless}}']);
+  const podmanFlag = String(podmanOut ?? '').trim().toLowerCase();
+  if (podmanFlag === 'true' || podmanFlag === 'false') {
+    return { engine, rootless: podmanFlag === 'true', evidence: `Host.Security.Rootless=${podmanFlag}` };
+  }
+  const dockerOut = run(bin, ['info', '--format', '{{json .SecurityOptions}}']);
+  if (dockerOut !== null && dockerOut !== undefined) {
+    let options = null;
+    try { options = JSON.parse(String(dockerOut).trim()); } catch {}
+    if (Array.isArray(options)) {
+      const rootless = options.some((opt) => /(?:^|,)name=rootless(?:,|$)/.test(String(opt)) || String(opt) === 'rootless');
+      return { engine, rootless, evidence: `SecurityOptions=${JSON.stringify(options).slice(0, 200)}` };
+    }
+  }
+  return { engine, rootless: null, evidence: 'engine did not report rootless mode' };
+}
+
+/**
+ * Container user mapping for an OCI backend. Rootless engines already map
+ * container root onto the invoking unprivileged user, so no `--user` is added.
+ * A rootful (or undetermined) engine runs as the invoking uid:gid so the
+ * process inside the container is never root (fail-safe default).
+ */
+export function ociUserArgs(backend) {
+  if (backend?.rootless === true) return [];
+  return ['--user', backend?.containerUser ?? invokingUserSpec()];
+}
+
+function ociEngineSummary(info, containerUser) {
+  if (info.rootless === true) return `${info.engine} rootless`;
+  const mode = info.rootless === false ? 'rootful daemon' : 'rootless mode undetermined';
+  return `${info.engine} ${mode}; container runs non-root as --user ${containerUser}`;
+}
+
+function discoverOciEngine() {
+  const podman = resolveSystemBinary('podman');
+  const docker = resolveSystemBinary('docker');
+  const executable = commandRuns(podman, ['info']) ? podman : (commandRuns(docker, ['info']) ? docker : null);
+  if (!executable) return null;
+  return {
+    executable,
+    imageReady: commandRuns(executable, ['image', 'inspect', DEFAULT_OCI_IMAGE]),
+    info: inspectOciEngine(executable)
+  };
+}
+
 export function isNodeExecutable(executable) {
   const base = path.basename(String(executable ?? '')).toLowerCase();
   const current = path.basename(process.execPath).toLowerCase();
@@ -387,6 +459,11 @@ function buildSeatbeltProfile({
 /**
  * Build a direct `spawn` command for the chosen sandbox backend.
  */
+// Node's --permission model is not inherited by child processes: a child spawned
+// under --allow-child-process runs with the invoking user's full authority. A run
+// that must spawn children therefore needs an OS backend, never node-permission.
+const NODE_PERMISSION_CHILD_ERROR = 'node-permission cannot confine child processes (Node --permission is not inherited by children); use linux-ns, bwrap, oci or darwin-seatbelt for runs that spawn processes';
+
 export function buildSandboxCommand({
   backend,
   executable,
@@ -402,6 +479,9 @@ export function buildSandboxCommand({
   ociImage = DEFAULT_OCI_IMAGE,
   seccompProfile = SECCOMP_DEFAULT_PATH
 }) {
+  if (backend?.id === 'node-permission' && allowChildProcess) {
+    throw extensionError(NODE_PERMISSION_CHILD_ERROR, 'SANDBOX_UNAVAILABLE');
+  }
   const realWorkspace = realpathSync(workspace);
   const absExec = path.resolve(executable);
   const realExec = safeRealpath(absExec);
@@ -461,7 +541,10 @@ export function buildSandboxCommand({
     const allReadMounts = [...new Set([...execBindRoots, ...cleanExtra])].filter((p) => !p.includes(':'));
     const allWriteMounts = writeRoots.filter((p) => !p.includes(':'));
     const safeBinPath = execBinDir.includes(':') ? '' : execBinDir;
-    const nsFlags = network ? ['-Urm', '--fork'] : ['-Urnm', '--fork'];
+    // A PID namespace with its own /proc: the agent cannot read host argv/environ
+    // through /proc or signal host processes, and killing the namespace's init on
+    // timeout reaps every descendant, including ones that called setsid().
+    const nsFlags = network ? ['-Urmp', '--fork', '--mount-proc'] : ['-Urnmp', '--fork', '--mount-proc'];
     return {
       executable: backend.executable,
       args: [
@@ -542,6 +625,7 @@ export function buildSandboxCommand({
       '--security-opt', `seccomp=${seccomp}`,
       '--pids-limit', '128',
       '--memory', '512m',
+      ...ociUserArgs(backend),
       '--mount', mountSpec,
       '--workdir', realWorkspace
     ];
@@ -804,32 +888,46 @@ function emptyPreflight(reason) {
 export function detectSandboxBackends({
   refresh = false,
   executable = process.execPath,
-  preflightRunner = null
+  preflightRunner = null,
+  ociDiscovery = null
 } = {}) {
   const nodeExec = isNodeExecutable(executable) && existsSync(executable) ? path.resolve(executable) : process.execPath;
   const cacheKey = safeRealpath(nodeExec);
-  if (!refresh && !preflightRunner && probeCache.has(cacheKey)) {
+  if (!refresh && !preflightRunner && !ociDiscovery && probeCache.has(cacheKey)) {
     return probeCache.get(cacheKey);
   }
   const runPf = typeof preflightRunner === 'function' ? preflightRunner : runMiniConformance;
 
   const candidates = [];
 
-  // 1. OCI container engine (Podman preferred for rootless default, then Docker)
-  const podman = resolveSystemBinary('podman');
-  const docker = resolveSystemBinary('docker');
-  const ociBin = commandRuns(podman, ['info']) ? podman : (commandRuns(docker, ['info']) ? docker : null);
-  const ociImageReady = Boolean(ociBin) && commandRuns(ociBin, ['image', 'inspect', DEFAULT_OCI_IMAGE]);
-  if (ociBin && ociImageReady) {
-    const base = { id: 'oci', confinementClass: SANDBOX_BACKEND_CLASS.oci, binaryFound: true, executable: ociBin };
+  // 1. OCI container engine (Podman preferred for rootless default, then Docker).
+  // Rootless mode is detected, never assumed; a rootful engine runs the
+  // container as the invoking non-root uid:gid and says so in the detail.
+  const oci = typeof ociDiscovery === 'function' ? ociDiscovery() : discoverOciEngine();
+  const ociBin = oci?.executable ?? null;
+  if (ociBin && oci.imageReady) {
+    const info = oci.info ?? { engine: path.basename(ociBin), rootless: null, evidence: 'not inspected' };
+    const containerUser = info.rootless === true ? null : invokingUserSpec();
+    const base = {
+      id: 'oci',
+      confinementClass: SANDBOX_BACKEND_CLASS.oci,
+      binaryFound: true,
+      executable: ociBin,
+      engine: info.engine,
+      rootless: info.rootless,
+      daemonMode: info.rootless === true ? 'rootless' : info.rootless === false ? 'rootful' : 'unknown',
+      containerUser,
+      rootlessEvidence: info.evidence
+    };
     const pf = runPf(base, '/usr/local/bin/node');
+    const summary = ociEngineSummary(info, containerUser);
     candidates.push({
       ...base,
       available: pf.ok,
       preflight: pf,
       detail: pf.ok
-        ? `${path.basename(ociBin)} verified (3/3 preflight) with seccomp-default.json`
-        : `${path.basename(ociBin)} failed preflight: ${pf.reason}`
+        ? `${summary}; verified (3/3 preflight) with seccomp-default.json`
+        : `${summary}; failed preflight: ${pf.reason}`
     });
   } else {
     candidates.push({
@@ -839,7 +937,10 @@ export function detectSandboxBackends({
       available: false,
       executable: null,
       preflight: emptyPreflight(ociBin ? `${path.basename(ociBin)} missing local image ${DEFAULT_OCI_IMAGE}` : 'no reachable podman or docker runtime'),
-      detail: ociBin ? `${path.basename(ociBin)} reachable (pull ${DEFAULT_OCI_IMAGE} to enable)` : 'no reachable podman or docker runtime'
+      ...(ociBin ? { engine: oci.info?.engine ?? path.basename(ociBin), rootless: oci.info?.rootless ?? null } : {}),
+      detail: ociBin
+        ? `${path.basename(ociBin)} reachable (${oci.info?.rootless === true ? 'rootless' : oci.info?.rootless === false ? 'rootful daemon' : 'rootless mode undetermined'}; pull ${DEFAULT_OCI_IMAGE} to enable)`
+        : 'no reachable podman or docker runtime'
     });
   }
 
@@ -885,7 +986,7 @@ export function detectSandboxBackends({
       available: pf.ok,
       preflight: pf,
       detail: pf.ok
-        ? 'Linux unshare user+net+mount+tmpfs verified (3/3 preflight)'
+        ? 'Linux unshare user+net+mount+pid+tmpfs verified (3/3 preflight)'
         : `linux-ns failed preflight: ${pf.reason}`
     });
   } else {
@@ -998,7 +1099,7 @@ export function detectSandboxBackends({
     backends: ranked
   };
 
-  if (!preflightRunner) probeCache.set(cacheKey, result);
+  if (!preflightRunner && !ociDiscovery) probeCache.set(cacheKey, result);
   return result;
 }
 
@@ -1008,9 +1109,11 @@ export function selectSandboxBackend({
   executable = process.execPath,
   requireOs = false,
   preflightRunner = null,
-  onFallback = null
+  ociDiscovery = null,
+  onFallback = null,
+  allowChildProcess = false
 } = {}) {
-  const probe = detectSandboxBackends({ executable, preflightRunner });
+  const probe = detectSandboxBackends({ executable, preflightRunner, ociDiscovery });
   const nodeTarget = isNodeExecutable(executable);
 
   if (requested && requested !== 'auto') {
@@ -1024,6 +1127,9 @@ export function selectSandboxBackend({
     if (found.id === 'node-permission' && !nodeTarget) {
       throw extensionError('node-permission backend can only confine Node executables; use oci, bwrap, linux-ns or darwin-seatbelt', 'SANDBOX_UNAVAILABLE');
     }
+    if (found.id === 'node-permission' && allowChildProcess) {
+      throw extensionError(NODE_PERMISSION_CHILD_ERROR, 'SANDBOX_UNAVAILABLE');
+    }
     if (requireOs && found.confinementClass === 'runtime-permission') {
       throw extensionError('OS-level sandbox confinement was required, but only node-permission is available', 'SANDBOX_UNAVAILABLE');
     }
@@ -1032,7 +1138,7 @@ export function selectSandboxBackend({
 
   for (const candidate of probe.backends) {
     if (!candidate.available) continue;
-    if (candidate.id === 'node-permission' && (!nodeTarget || requireOs)) continue;
+    if (candidate.id === 'node-permission' && (!nodeTarget || requireOs || allowChildProcess)) continue;
     if (candidate.id === 'oci' && probe.backends.some((b) => b.available && b.id !== 'oci' && (b.id !== 'node-permission' || (nodeTarget && !requireOs)))) {
       continue;
     }

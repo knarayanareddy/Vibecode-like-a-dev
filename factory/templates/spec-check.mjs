@@ -48,6 +48,22 @@ const option = (name, fallback) => {
   return index === -1 || index === args.length - 1 ? fallback : args[index + 1];
 };
 
+if (flag('--help') || flag('-h')) {
+  console.log(`spec-check.mjs — dependency-free spec drift guard
+
+  node spec-check.mjs [--repo <dir>] [--local | --strict] [--require-assertions]
+                      [--report <test-report>] [--require-report] [--json]
+
+  --repo <dir>            repository to scan for @req anchors (default: the enclosing repo)
+  --local                 lenient mode, named explicitly: pending work and hollow tests are notices
+  --strict                pending automated requirements fail the build
+  --require-assertions    an anchored test must contain an assertion that can fail
+  --report <file>         "done" must be backed by a passing test in this TAP / JSON / JUnit report
+  --require-report        every automated requirement must pass in --report
+  --json                  print only a JSON result`);
+  process.exit(0);
+}
+
 const STRICT = flag('--strict');
 const REQUIRE_ASSERTIONS = flag('--require-assertions');
 const REQUIRE_REPORT = flag('--require-report');
@@ -97,10 +113,12 @@ function readExecutionReport(file) {
   const skipped = new Set();
   const fileLineOutcomes = [];
   const trim = (name) => String(name ?? '').trim().replace(/\s+/g, ' ');
-  const normFile = (raw) => String(raw ?? '').trim().replace(/^file:\/\//, '').replace(/\\/g, '/').replace(/^\.\//, '');
-  const record = (bucket, name) => {
+  const normFile = normReportFile;
+  // Name-only buckets hold entries that carry no file location. An entry that
+  // names its file can only prove a test in that file (fileLineOutcomes).
+  const record = (bucket, name, file = null) => {
     const n = trim(name);
-    if (n) bucket.add(n);
+    if (n && !file) bucket.add(n);
   };
 
   // 1. JUnit XML: <testcase name="…" classname="…" file="…"> with failure/error/skipped children.
@@ -118,8 +136,8 @@ function readExecutionReport(file) {
           ? 'skipped'
           : 'passed';
       const bucket = status === 'passed' ? passed : status === 'failed' ? failed : skipped;
-      record(bucket, name);
-      if (className) record(bucket, `${className} ${name}`);
+      record(bucket, name, tcFile);
+      if (className) record(bucket, `${className} ${name}`, tcFile);
       if (tcFile) fileLineOutcomes.push({ file: normFile(tcFile), line: Number.isFinite(tcLine) ? tcLine : null, name: trim(name), status });
     }
     return { passed, failed, skipped, fileLineOutcomes };
@@ -160,8 +178,8 @@ function readExecutionReport(file) {
         else if (['skipped', 'skip', 'pending', 'todo', 'disabled', 'ignored'].includes(state)) status = 'skipped';
         if (status) {
           const bucket = status === 'passed' ? passed : status === 'failed' ? failed : skipped;
-          record(bucket, name);
-          if (shortTitle && shortTitle !== name) record(bucket, shortTitle);
+          record(bucket, name, nextFile);
+          if (shortTitle && shortTitle !== name) record(bucket, shortTitle, nextFile);
           const ln = Number(node.line ?? node.location?.line ?? NaN);
           if (nextFile) fileLineOutcomes.push({ file: nextFile, line: Number.isFinite(ln) ? ln : null, name: trim(shortTitle ?? name), status });
         }
@@ -204,15 +222,51 @@ function readExecutionReport(file) {
     if (diagType === 'suite') continue;
     const status = isSkipOrTodo ? 'skipped' : isOk ? 'passed' : 'failed';
     const bucket = status === 'passed' ? passed : status === 'failed' ? failed : skipped;
-    record(bucket, name);
+    record(bucket, name, locFile);
     if (locFile) fileLineOutcomes.push({ file: locFile, line: locLine, name, status });
   }
   return { passed, failed, skipped, fileLineOutcomes };
 }
 
+/**
+ * Normalize a report file location: file URLs (with %-escapes), backslashes,
+ * doubled separators and a case-insensitive drive root all compare equal.
+ * Mirrors normalizeRelFile in factory/lib/test-report.mjs.
+ */
+function normReportFile(raw) {
+  let s = String(raw ?? '').trim();
+  if (/^file:\/\//i.test(s)) {
+    s = s.replace(/^file:\/\//i, '');
+    try { s = decodeURIComponent(s); } catch { /* keep the raw spelling */ }
+  }
+  s = s.replace(/\\+/g, '/').replace(/\/+/g, '/').replace(/^\/(?=[A-Za-z]:\/)/, '');
+  if (/^[A-Za-z]:\//.test(s)) s = s.toLowerCase();
+  return s.replace(/^\.\/+/, '');
+}
+
+/** Test names declared in one test file (mirrors factory/lib/test-signals.mjs). */
+function declaredTestNames(source) {
+  const names = new Set();
+  const text = String(source ?? '');
+  for (const m of text.matchAll(/\b(?:test|it|specify)(?:\.(?:only|skip|todo|concurrent|sequential))?\s*\(\s*(['"`])((?:\\.|(?!\1).)*)\1/g)) names.add(m[2]);
+  for (const m of text.matchAll(/^[ \t]*(?:async\s+)?def\s+(test\w*)\s*\(/gm)) names.add(m[1]);
+  for (const m of text.matchAll(/\bfunc\s+(Test\w*)\s*\(/g)) names.add(m[1]);
+  for (const m of text.matchAll(/^[ \t]*it\s+['"]([^'"]+)['"]/gm)) names.add(m[1]);
+  for (const m of text.matchAll(/\bfunction\s+(test\w+)\s*\(/g)) names.add(m[1]);
+  return [...names].map((name) => name.trim().replace(/\s+/g, ' ')).filter(Boolean);
+}
+
+// Test names declared in more than one test file. A report entry without a file
+// location cannot say which of them ran, so it proves none of them.
+const declaredNameFiles = new Map();
+
 function matchHitInReport(hit, reqId, rep) {
-  const normHitFile = String(hit.file ?? '').replace(/\\/g, '/').replace(/^\.\//, '');
-  const filesEq = (a, b) => a === b || a.endsWith(`/${b}`) || b.endsWith(`/${a}`);
+  const normHitFile = normReportFile(hit.file);
+  // Windows paths compare case-insensitively (normReportFile lowercases them).
+  const filesEq = (a, b) => {
+    const y = /^[a-z]:\//.test(a) ? b.toLowerCase() : b;
+    return a === y || a.endsWith(`/${y}`) || y.endsWith(`/${a}`);
+  };
   // 1. File + testName match
   if (normHitFile && hit.testName) {
     const byFileAndName = rep.fileLineOutcomes.filter(
@@ -231,10 +285,13 @@ function matchHitInReport(hit, reqId, rep) {
       if (tName && (entry === tName || entry.endsWith(` > ${tName}`) || entry.endsWith(` ${tName}`) || entry.startsWith(`${tName}[`) || entry.startsWith(`${tName}/`))) {
         return true;
       }
-      if (entry.includes(reqId)) return true;
     }
     return false;
   };
+  // A same-named test in another file must not prove (or sink) this anchor.
+  if (tName && (declaredNameFiles.get(tName)?.size ?? 0) > 1) {
+    return nameIn(rep.failed) || nameIn(rep.passed) || nameIn(rep.skipped) ? 'ambiguous' : 'not-run';
+  }
   if (nameIn(rep.failed)) return 'failed';
   if (nameIn(rep.passed)) return 'passed';
   if (nameIn(rep.skipped)) return 'skipped';
@@ -269,8 +326,56 @@ const TEST_FILE = /(^|\/)(tests?|__tests__|specs?)\//;
 const SUPPRESSED = /@req-ignore/i;
 const TEST_NAME = /\.(test|spec)\.[a-z]+$|(^|\/)test_[^/]+\.py$|_test\.(py|go|rb|rs|exs)$|_spec\.rb$|Tests?\.(java|kt|cs|php)$/;
 const CLARIFY_MARKER = /\[(?:CLARIFY|NEEDS CLARIFICATION)(?::[^\]]*)?\]/i;
+// Bare `should` and bare comparison operators are not assertions: they match test
+// titles, comments and for-loops. Comments and string literals are blanked before
+// matching; chai `.should.` / `should.equal(`, RSpec `should eq` and Go
+// `if a != b { t.Fatalf(...) }` still read as assertions by their call shape.
+// Mirrors factory/lib/test-signals.mjs.
 const ASSERTION_SIGNAL =
-  /^[ \t]*assert\s+\S|\b(?:assert\s*!?\s*\(|assert_[a-z0-9_]+\s*!?\s*\(|assert\.[A-Za-z_]\w*\s*\(|assert[A-Z]\w*\s*\(|Assert\.[A-Z]\w*\s*\(|refute(?:_\w+)?\b|expect\s*\(|should\b|require\.[A-Z]\w*\s*\(|t\.(?:Fatal|Fatalf|Error|Errorf|Fail|FailNow)\b|pytest\.raises|raises\s*\(|rejects\b|throws\b)|!==|===|!=|==|<=|>=/m;
+  /^[ \t]*assert\s+\S|\b(?:assert\s*!?\s*\(|assert_[a-z0-9_]+\s*!?\s*\(|assert\.[A-Za-z_]\w*\s*\(|assert[A-Z]\w*\s*\(|Assert\.[A-Z]\w*\s*\(|refute(?:_\w+)?\b|expect\s*\(|should\s*\.\s*\w+|should(?:_not)?\s+(?:eq|eql|equal|be|have|include|match|raise_error|contain)\b|require\.[A-Z]\w*\s*\(|[tbf]\.(?:Fatal|Fatalf|Error|Errorf|Fail|FailNow)\b|pytest\.raises|raises\s*\(|(?:rejects|throws)\s*\()|\.should\b/m;
+const SCRIPT_COMPARISON = /!==|===|!=|==|<=|>=|\s-(?:eq|ne|lt|le|gt|ge)\s/;
+const HASH_COMMENT_EXT = new Set(['.py', '.rb', '.sh', '.exs', '.feature']);
+
+/** Blank comments and string literals, keeping newlines so line rules still line up. */
+function stripCommentsAndStrings(source, filePath = '') {
+  const hash = HASH_COMMENT_EXT.has(path.extname(String(filePath)).toLowerCase());
+  const pattern = hash
+    ? /"""[\s\S]*?"""|'''[\s\S]*?'''|#[^\n]*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g
+    : /\/\*[\s\S]*?\*\/|\/\/[^\n]*|`(?:\\[\s\S]|[^`\\])*`|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g;
+  return String(source ?? '').replace(pattern, (token) => {
+    const newlines = token.replace(/[^\n]/g, '');
+    if (token.startsWith('#') || token.startsWith('//') || token.startsWith('/*')) return newlines;
+    const quote = token.startsWith('"""') || token.startsWith("'''") ? token.slice(0, 3) : token[0];
+    return `${quote}${quote}${newlines}`;
+  });
+}
+
+function stripCommentsAndMaskStrings(source, filePath = '') {
+  const ext = path.extname(String(filePath)).toLowerCase();
+  const hash = HASH_COMMENT_EXT.has(ext);
+  const pattern = hash
+    ? /"""[\s\S]*?"""|'''[\s\S]*?'''|#[^\n]*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g
+    : /\/\*[\s\S]*?\*\/|\/\/[^\n]*|`(?:\\[\s\S]|[^`\\])*`|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g;
+  const ids = new Map();
+  return String(source ?? '').replace(pattern, (token) => {
+    const newlines = token.replace(/[^\n]/g, '');
+    if (token.startsWith('#') || token.startsWith('//') || token.startsWith('/*')) return newlines;
+    if (token.startsWith('`') && /\$\{/.test(token)) return token;
+    const quote = token.startsWith('"""') || token.startsWith("'''") ? token.slice(0, 3) : token[0];
+    let id = ids.get(token);
+    if (id === undefined) {
+      id = ids.size;
+      ids.set(token, id);
+    }
+    return `${quote}__s${id}__${quote}${newlines}`;
+  });
+}
+
+function hasAssertionSignal(text, filePath = '') {
+  if (ASSERTION_SIGNAL.test(stripCommentsAndStrings(text, filePath))) return true;
+  const ext = path.extname(String(filePath)).toLowerCase();
+  return (ext === '.sh' || ext === '.feature') && SCRIPT_COMPARISON.test(text);
+}
 
 /**
  * Vacuity rules (BLK-2).
@@ -290,7 +395,47 @@ const ASSERTION_SIGNAL =
  * cost of lying, they do not make lying impossible.
  */
 const SKIP_SIGNAL =
-  /\b(?:test|it|describe)\.(?:skip|todo|only)\s*\(|\bx(?:it|describe|test)\s*\(|@(?:Disabled|Ignore)\b|#\[ignore\b|\bpytest\.mark\.skip\b|\bt\.Skip(?:f|Now)?\s*\(|\bmarkTestSkipped\s*\(/;
+  /\b(?:test|it|describe|suite)\.(?:skip|todo|only)\s*\(|\.skipIf\s*\(|\bx(?:it|describe|test)\s*\(|\b(?:test|it|describe|suite)\s*\(\s*(?:(?:''|""|``|\w+)\s*,\s*)?\{[^{}]*\b(?:skip|todo)\s*:\s*(?!false\b|0\b|null\b|undefined\b)[^\s,}]|@(?:Disabled|Ignore)\b|\[Ignore\]|\bSkip\s*=\s*"|#\[ignore\b|\bpytest\.mark\.(?:skip|skipif|xfail)\b|@unittest\.(?:skip\w*|expectedFailure)\b|\bself\.skipTest\s*\(|\bthis\.skip\s*\(|\bt\.(?:skip|todo)\s*\(|\bt\.Skip(?:f|Now)?\s*\(|\bmarkTestSkipped\s*\(/;
+const SUITE_SKIP_SIGNAL =
+  /\b(?:describe|suite)\.(?:skip|todo|only|skipIf)\s*\(|\bxdescribe\s*\(|\b(?:describe|suite)\s*\(\s*(?:(?:''|""|``|\w+)\s*,\s*)?\{[^{}]*\b(?:skip|todo)\s*:\s*(?!false\b|0\b|null\b|undefined\b)[^\s,}]/;
+const DECORATOR_LINE = /^(?:@[A-Za-z_][\w.]*(?:\(|$|\s)|#\[[^\]]+\]|\[(?:Fact|Theory|Test|TestMethod|DataTestMethod|Ignore|Skip)\b)/;
+const REQ_COMMENT_LINE = /^(?:#(?!\[)|\/\/)\s*@req\b/;
+const testHeaderAndBody = (lines, startLine, endLine) => {
+  let first = startLine;
+  while (first > 0) {
+    const prev = lines[first - 1].trim();
+    if (DECORATOR_LINE.test(prev) || REQ_COMMENT_LINE.test(prev)) first -= 1;
+    else break;
+  }
+  return lines.slice(first, endLine + 1).join('\n');
+};
+function hasEnclosingSkippedSuite(lines, startLine, filePath = '') {
+  const ext = path.extname(String(filePath)).toLowerCase();
+  if (!['.js', '.mjs', '.cjs', '.jsx', '.ts', '.mts', '.cts', '.tsx'].includes(ext) || startLine <= 0) return false;
+  const codeLines = stripCommentsAndStrings(lines.slice(0, startLine).join('\n'), filePath).split('\n');
+  let depth = 0;
+  let pending = false;
+  const skippedDepths = [];
+  for (const code of codeLines) {
+    if (SUITE_SKIP_SIGNAL.test(code)) pending = true;
+    for (const ch of code) {
+      if (ch === '{') {
+        depth += 1;
+        if (pending) {
+          skippedDepths.push(depth);
+          pending = false;
+        }
+      } else if (ch === '}') {
+        depth = Math.max(0, depth - 1);
+        while (skippedDepths.length > 0 && skippedDepths[skippedDepths.length - 1] > depth) skippedDepths.pop();
+      } else if (ch === ';' && pending) {
+        pending = false;
+      }
+    }
+  }
+  return skippedDepths.length > 0;
+}
+const hasSkipSignal = (source, filePath = '') => SKIP_SIGNAL.test(stripCommentsAndStrings(source, filePath));
 const EMPTY_BODY =
   /\b(?:test|it)\s*\(\s*(?:['"`][^'"`]*['"`]|\w+)\s*,\s*(?:async\s*)?\([^)]*\)\s*=>\s*\{\s*\}\s*\)|\b(?:test|it)\s*\([^)]*\bfunction\s*\([^)]*\)\s*\{\s*\}\s*\)|^[ \t]*def\s+test_\w+\s*\([^)]*\):[ \t]*\r?\n([ \t]+)(?:pass|\.\.\.)[ \t]*(?:\r?\n(?![ \t]+\S)|$)|#\[test\]\s*(?:async\s+)?fn\s+\w+\s*\([^)]*\)\s*\{\s*\}|@Test\s*(?:public\s+)?(?:void|fun)\s+\w+\s*\([^)]*\)\s*\{\s*\}|public\s+function\s+test\w+\s*\([^)]*\)(?:\s*:\s*void)?\s*\{\s*\}|\bit\s+['"][^'"]+['"]\s+do\s+end\b/m;
 // A literal on both sides of an equality assertion: expect(true).toBe(true),
@@ -374,21 +519,23 @@ const MATCHER_CALL = /\.\s*(?:toBe|toEqual|toStrictEqual|toMatch|toBeDefined|toB
  * proof, and an assertion built from a constant is a defect in the test rather
  * than in the product.
  */
-function vacuousAssertions(source) {
+function vacuousAssertions(source, filePath = '', { fullSource = null } = {}) {
+  const masked = stripCommentsAndMaskStrings(source, filePath);
+  const definedSource = fullSource !== null ? stripCommentsAndMaskStrings(fullSource, filePath) : masked;
   const found = [];
-  for (const match of source.matchAll(ASSERTION_CALL)) {
+  for (const match of masked.matchAll(ASSERTION_CALL)) {
     const openIndex = match.index + match[0].length - 1;
-    const args = splitArguments(balancedArguments(source, openIndex) ?? '');
+    const args = splitArguments(balancedArguments(masked, openIndex) ?? '');
     if (args.length === 0) continue;
     const allLiteral = args.every((argument) => LITERAL_ONLY.test(argument));
     const selfCompare = args.length === 2 && args[0] === args[1] && /^[\w.$]+$/.test(args[0]);
     if (allLiteral || selfCompare) found.push(match[0].replace(/\s*\($/, '') + `(${args.join(', ')})`);
   }
-  for (const match of source.matchAll(EXPECT_CALL)) {
+  for (const match of masked.matchAll(EXPECT_CALL)) {
     const openIndex = match.index + match[0].length - 1;
-    const received = splitArguments(balancedArguments(source, openIndex) ?? '');
-    const afterIndex = openIndex + (balancedArguments(source, openIndex) ?? '').length + 2;
-    const tail = source.slice(afterIndex, afterIndex + 120);
+    const received = splitArguments(balancedArguments(masked, openIndex) ?? '');
+    const afterIndex = openIndex + (balancedArguments(masked, openIndex) ?? '').length + 2;
+    const tail = masked.slice(afterIndex, afterIndex + 120);
     const matcher = MATCHER_CALL.exec(tail);
     if (!matcher) continue;
     const matcherArgs = splitArguments(balancedArguments(tail, matcher.index + matcher[0].length - 1) ?? '');
@@ -402,29 +549,46 @@ function vacuousAssertions(source) {
     if (bothLiteral || singleLiteralTruthy || selfCompare) found.push(`expect(${received[0]})${matcher[0].trim()}(${matcherArgs.join(', ')})`);
   }
   // Python literal & reflexive assertions: `assert True`, `assert 1 == 1`, `assert x == x`
-  for (const match of source.matchAll(/^[ \t]*assert\s+(True|False|-?\d+\s*(?:==|!=)\s*-?\d+|['"][^'"]*['"]\s*==\s*['"][^'"]*['"]|([A-Za-z_][\w.]*)\s*==\s*\2)[ \t]*(?:#.*)?$/gm)) {
+  for (const match of masked.matchAll(/^[ \t]*assert\s+(True|False|-?\d+\s*(?:==|!=)\s*-?\d+|['"][^'"]*['"]\s*==\s*['"][^'"]*['"]|([A-Za-z_][\w.]*)\s*==\s*\2)[ \t]*$/gm)) {
     found.push(`assert ${match[1].trim()}`);
   }
+  // Python assertions that cannot fail: identical sides (`assert f(2) == f(2)`),
+  // an inline lambda (`assert (lambda: True)()`), or a bare imported or defined
+  // name, which is always truthy (`assert journey`).
+  const pyDefined = new Set();
+  for (const m of definedSource.matchAll(/^[ \t]*(?:from\s+[\w.]+\s+import\s+(?:\(([\w \t\n,]+)\)|([\w \t,]+))|import\s+([\w. \t,]+)|(?:async\s+)?def\s+(\w+)|class\s+(\w+))/gm)) {
+    for (const part of (m[1] ?? m[2] ?? m[3] ?? m[4] ?? m[5] ?? '').split(',')) {
+      const name = part.trim().split(/\s+as\s+/).pop().trim();
+      if (name) pyDefined.add(m[3] !== undefined ? name.split('.')[0] : name);
+    }
+  }
+  for (const match of masked.matchAll(/^[ \t]*assert\s+(.+?)[ \t]*$/gm)) {
+    const expr = match[1].trim();
+    const sides = /^(.+?)\s*(?:==|!=|\bis\b)\s*(.+)$/.exec(expr);
+    if ((sides && sides[1].trim() === sides[2].trim()) || /^\(?\s*lambda\b/.test(expr) || (/^[A-Za-z_]\w*$/.test(expr) && pyDefined.has(expr))) {
+      found.push(`assert ${expr}`);
+    }
+  }
   // Go literal & reflexive guards: `if false { t.Fatal(...) }`, `if 1 != 1 { t.Fatal(...) }`, `if x != x { t.Fatal(...) }`
-  for (const match of source.matchAll(/\bif\s+(false|true|-?\d+\s*(?:==|!=)\s*-?\d+|([A-Za-z_][\w.]*)\s*(?:==|!=)\s*\2)\s*\{[^}]{0,120}\bt\.(?:Fatal|Fatalf|Error|Errorf|Fail|FailNow)\s*\(/g)) {
+  for (const match of masked.matchAll(/\bif\s+(false|true|-?\d+\s*(?:==|!=)\s*-?\d+|([A-Za-z_][\w.]*)\s*(?:==|!=)\s*\2)\s*\{[^}]{0,120}\bt\.(?:Fatal|Fatalf|Error|Errorf|Fail|FailNow)\s*\(/g)) {
     found.push(`if ${match[1].trim()} { t.Fatal(...) }`);
   }
   // Swallowed assertion in empty catch: `try { ...expect/assert... } catch [(e)] {}`
-  for (const match of source.matchAll(/\btry\s*\{[^{}]{0,240}\b(?:assert|expect)\b[^{}]{0,240}\}\s*catch(?:\s*\([^)]*\))?\s*\{\s*(?:\/\/[^\n]*\s*|\/\*[\s\S]*?\*\/\s*)?\}/g)) {
+  for (const match of masked.matchAll(/\btry\s*\{[^{}]{0,240}\b(?:assert|expect)\b[^{}]{0,240}\}\s*catch(?:\s*\([^)]*\))?\s*\{\s*\}/g)) {
     found.push('try { assert/expect } catch {}');
     if (match) break;
   }
   // Rust literal macros: `assert!(true)`, `assert_eq!(1, 1)`
-  for (const match of source.matchAll(/\b(assert!\s*\(\s*true\s*\)|assert_eq!\s*\(\s*(-?\d+|true|false|"[^"]*")\s*,\s*\2\s*\))/g)) {
+  for (const match of masked.matchAll(/\b(assert!\s*\(\s*true\s*\)|assert_eq!\s*\(\s*(-?\d+|true|false|"[^"]*")\s*,\s*\2\s*\))/g)) {
     found.push(match[1].replace(/\s+/g, ' '));
   }
-  // JVM / PHP / C# literal assertions: `assertTrue(true)`, `assertEquals(1, 1)`, `$this->assertTrue(true)`, `Assert.True(true)`
-  for (const match of source.matchAll(/(?:\$this->|\bAssert\.)?\b(assertTrue|assertSame|assertEquals|True|Equal)\s*\(\s*(true|-?\d+|['"][^'"]*['"])(?:\s*,\s*\2)?\s*\)/g)) {
+  // JVM / PHP / C# literal assertions: `assertTrue(true)`, `assertFalse(false)`, `assertEquals(1, 1)`, `$this->assertTrue(true)`, `Assert.False(false)`
+  for (const match of masked.matchAll(/(?:\$this->|\bAssert\.)?\b(assertTrue|assertFalse|assertSame|assertEquals|True|False|Equal)\s*\(\s*(true|false|-?\d+|['"][^'"]*['"])(?:\s*,\s*\2)?\s*\)/g)) {
     const call = match[0].trim();
-    if (/True\s*\(\s*true\s*\)$/.test(call) || /,\s*(?:true|-?\d+|['"][^'"]*['"])\s*\)$/.test(call)) found.push(call);
+    if (/(?:assertTrue|True)\s*\(\s*true\s*\)$/.test(call) || /(?:assertFalse|False)\s*\(\s*false\s*\)$/.test(call) || /,\s*(?:true|false|-?\d+|['"][^'"]*['"])\s*\)$/.test(call)) found.push(call);
   }
   // Ruby RSpec literal assertions: `expect(true).to eq(true)`, `expect(true).to be(true)`, `expect(1).to eq(1)`
-  for (const match of source.matchAll(/\bexpect\s*\(\s*(true|false|nil|-?\d+|['"][^'"]*['"])\s*\)\.to\s+(?:eq|eql|be)\s*\(?\s*\1\s*\)?/g)) {
+  for (const match of masked.matchAll(/\bexpect\s*\(\s*(true|false|nil|-?\d+|['"][^'"]*['"])\s*\)\.to\s+(?:eq|eql|be)\s*\(?\s*\1\s*\)?/g)) {
     found.push(match[0].trim());
   }
   return [...new Set(found)];
@@ -639,8 +803,8 @@ const JVM_ATTR_DECL = /^\s*@(?:Test|ParameterizedTest|RepeatedTest|Property|Test
 const CS_ATTR_DECL = /^\s*\[(?:Fact|Theory|Test|TestMethod|DataTestMethod)(?:\s*\(|\s*\])/;
 const PHP_TEST_DECL = /^\s*(?:public\s+)?function\s+(test\w*)\s*\(/i;
 const JS_FN_DECL = /^\s*(?:export\s+)?(?:async\s+)?function\s+(test\w*)\s*\(/;
-const JS_LEAF_DECL = /^\s*(?:(?:Deno|Bun)\.)?(?:test|it|specify|scenario)(?:\.(?:only|skip|todo|concurrent|sequential))?(?:\s*\.\s*each\s*\([^)]*\))?\s*\(\s*(?:(['"`])((?:\\.|(?!\1).)*)\1)?/;
-const JS_SUITE_DECL = /^\s*describe(?:\.(?:only|skip|todo|concurrent|sequential))?(?:\s*\.\s*each\s*\([^)]*\))?\s*\(\s*(?:(['"`])((?:\\.|(?!\1).)*)\1)?/;
+const JS_LEAF_DECL = /^\s*(?:(?:Deno|Bun)\.)?(?:test|it|specify|scenario)(?:\.(?:only|skip|todo|concurrent|sequential))?(?:\.(?:skipIf|runIf)\s*\([^)]*\)|\s*\.\s*each\s*\([^)]*\))?\s*\(\s*(?:(['"`])((?:\\.|(?!\1).)*)\1)?/;
+const JS_SUITE_DECL = /^\s*(?:describe|suite)(?:\.(?:only|skip|todo|concurrent|sequential))?(?:\.(?:skipIf|runIf)\s*\([^)]*\)|\s*\.\s*each\s*\([^)]*\))?\s*\(\s*(?:(['"`])((?:\\.|(?!\1).)*)\1)?/;
 const RB_SUITE_DECL = /^(\s*)(?:RSpec\.)?(?:describe|context)\b.*\bdo\b/;
 
 function stripCodeLiterals(line, inBlockComment = false) {
@@ -834,8 +998,9 @@ function scopedAssertionFor(source, anchorIndex, filePath = '') {
   const ext = filePath ? path.extname(filePath).toLowerCase() : '';
   const lines = source.split('\n');
   if (ext === '.sh' || ext === '.feature') {
-    const body = lines.slice(anchorIndex, anchorIndex + ASSERTION_FREE_WINDOW).join('\n');
-    return { status: 'ok', hasAssertion: ASSERTION_SIGNAL.test(body), testName: null, body };
+    const endLine = Math.min(lines.length, anchorIndex + ASSERTION_FREE_WINDOW);
+    const body = lines.slice(anchorIndex, endLine).join('\n');
+    return { status: 'ok', hasAssertion: hasAssertionSignal(body, filePath), testName: null, startLine: anchorIndex + 1, endLine, body };
   }
   // 1. Check enclosing leaf test body.
   for (let i = anchorIndex; i >= Math.max(0, anchorIndex - 160); i -= 1) {
@@ -844,7 +1009,14 @@ function scopedAssertionFor(source, anchorIndex, filePath = '') {
     const span = extractDeclSpan(lines, i, decl);
     if (anchorIndex >= span.startLine && anchorIndex <= span.endLine) {
       const body = lines.slice(span.startLine, span.endLine + 1).join('\n');
-      return { status: 'ok', hasAssertion: ASSERTION_SIGNAL.test(body), testName: span.name ?? null, body };
+      return {
+        status: 'ok',
+        hasAssertion: hasAssertionSignal(body, filePath),
+        testName: span.name ?? null,
+        startLine: span.startLine + 1,
+        endLine: span.endLine + 1,
+        body
+      };
     }
     if (span.endLine < anchorIndex) break;
   }
@@ -875,13 +1047,27 @@ function scopedAssertionFor(source, anchorIndex, filePath = '') {
     }
     const span = extractDeclSpan(lines, i, decl);
     const body = lines.slice(span.startLine, span.endLine + 1).join('\n');
-    return { status: 'ok', hasAssertion: ASSERTION_SIGNAL.test(body), testName: span.name ?? null, body };
+    return {
+      status: 'ok',
+      hasAssertion: hasAssertionSignal(body, filePath),
+      testName: span.name ?? null,
+      startLine: span.startLine + 1,
+      endLine: span.endLine + 1,
+      body
+    };
   }
   if (firstSuite) {
     const body = lines.slice(firstSuite.span.startLine, firstSuite.span.endLine + 1).join('\n');
-    return { status: 'ok', hasAssertion: ASSERTION_SIGNAL.test(body), testName: firstSuite.span.name ?? null, body };
+    return {
+      status: 'ok',
+      hasAssertion: hasAssertionSignal(body, filePath),
+      testName: firstSuite.span.name ?? null,
+      startLine: firstSuite.span.startLine + 1,
+      endLine: firstSuite.span.endLine + 1,
+      body
+    };
   }
-  return { status: 'misplaced', hasAssertion: false, testName: null, body: '' };
+  return { status: 'misplaced', hasAssertion: false, testName: null, startLine: null, endLine: null, body: '' };
 }
 
 const rel = (file) => path.relative(REPO, file).split(path.sep).join('/');
@@ -1020,17 +1206,30 @@ for (const file of walk(REPO)) {
   } catch {
     continue;
   }
+  const isTest = TEST_FILE.test(rel(file)) || TEST_NAME.test(rel(file));
+  if (execReport && isTest) {
+    for (const name of declaredTestNames(source)) {
+      if (!declaredNameFiles.has(name)) declaredNameFiles.set(name, new Set());
+      declaredNameFiles.get(name).add(rel(file));
+    }
+  }
   if (!source.includes('@req')) continue;
   scanned += 1;
 
-  if (isExcluded(rel(file))) continue;
+  // Excluded paths are suppression too, so their anchors count as ignored (rule 12).
+  if (isExcluded(rel(file))) {
+    suppressed += [...source.matchAll(/@req\s+(REQ-(?:\d{3,}|C\d{2,}))/g)].length;
+    continue;
+  }
 
-  const isTest = TEST_FILE.test(rel(file)) || TEST_NAME.test(rel(file));
   const fileReqIds = [];
   // Requirements whose own anchored test carries no assertion (BLKR-04) or lacks
   // a following test declaration within 40 lines (roadmap P0.3).
   const unprovenIds = new Set();
   const misplacedIds = new Set();
+  const skippedIds = new Set();
+  const vacuousByReason = new Map();
+  const emptyBodyIds = new Set();
   const sourceLines = source.split('\n');
   for (const [lineIndex, line] of sourceLines.entries()) {
     if (!line.includes('@req')) continue;
@@ -1053,8 +1252,26 @@ for (const file of walk(REPO)) {
         const scoped = scopedAssertionFor(source, lineIndex, file);
         testName = scoped.testName;
         scopedBody = scoped.body;
-        if (scoped.status === 'misplaced') misplacedIds.add(id);
-        else if (!scoped.hasAssertion) unprovenIds.add(id);
+        if (scoped.status === 'misplaced') {
+          misplacedIds.add(id);
+        } else {
+          if (!scoped.hasAssertion) unprovenIds.add(id);
+          const scopedWithHeaders =
+            typeof scoped.startLine === 'number' && typeof scoped.endLine === 'number'
+              ? testHeaderAndBody(sourceLines, scoped.startLine - 1, scoped.endLine - 1)
+              : scopedBody;
+          if (hasSkipSignal(scopedWithHeaders, file) || (typeof scoped.startLine === 'number' && hasEnclosingSkippedSuite(sourceLines, scoped.startLine - 1, file))) {
+            skippedIds.add(id);
+          }
+          const vac = vacuousAssertions(scopedBody, file, { fullSource: source });
+          if (vac.length > 0) {
+            if (!vacuousByReason.has(vac[0])) vacuousByReason.set(vac[0], []);
+            vacuousByReason.get(vac[0]).push(id);
+          }
+          if (EMPTY_BODY.test(stripCommentsAndStrings(scopedBody, file))) {
+            emptyBodyIds.add(id);
+          }
+        }
       }
       if (!anchored.has(id)) anchored.set(id, []);
       anchored.get(id).push({ file: rel(file), line: lineIndex + 1, isTest, testName, body: scopedBody });
@@ -1071,26 +1288,25 @@ for (const file of walk(REPO)) {
     }
 
     // File-level first, then per requirement.
-    if (!ASSERTION_SIGNAL.test(source) && misplacedIds.size === 0) {
+    if (!hasAssertionSignal(source, file) && misplacedIds.size === 0) {
       problems.push('no assertion in the anchored test');
     } else if (unprovenIds.size === fileReqIds.length && misplacedIds.size === 0) {
       problems.push('no assertion in the anchored test');
     } else if (unprovenIds.size > 0) {
       problems.push(`no assertion in the anchored test for ${[...unprovenIds].join(', ')}`);
     }
-    // A skipped or disabled test cannot prove anything, so an anchor in one is a
-    // claim about a test that will not run.
-    if (SKIP_SIGNAL.test(source)) {
-      problems.push('a skipped, todo or disabled test carries the anchor');
+    // Scoped per anchored test so an unrelated skipped/vacuous/empty sibling
+    // test never blames requirements backed by clean tests.
+    if (skippedIds.size > 0) {
+      problems.push(`a skipped, todo or disabled test carries the anchor (${[...skippedIds].join(', ')})`);
     }
     // Name the call, not just the category: an agent that reads "compares two
     // literals" still has to find which line, and the line is the thing to fix.
-    const vacuous = vacuousAssertions(source);
-    if (vacuous.length > 0) {
-      problems.push(`the assertion \`${vacuous[0]}\` cannot fail${vacuous.length > 1 ? ` (and ${vacuous.length - 1} more like it)` : ''}`);
+    for (const [call, vIds] of vacuousByReason.entries()) {
+      problems.push(`the assertion \`${call}\` cannot fail for ${[...new Set(vIds)].join(', ')}`);
     }
-    if (EMPTY_BODY.test(source)) {
-      problems.push('a test body is empty');
+    if (emptyBodyIds.size > 0) {
+      problems.push(`a test body is empty (${[...emptyBodyIds].join(', ')})`);
     }
     // The test must reach product code rather than importing only test libraries.
     const insideOnly = !reachesProduct(source, file);
@@ -1116,9 +1332,9 @@ for (const file of walk(REPO)) {
       const hard =
         REQUIRE_ASSERTIONS ||
         misplacedIds.size > 0 ||
-        SKIP_SIGNAL.test(source) ||
-        vacuous.length > 0 ||
-        (claimed && !ASSERTION_SIGNAL.test(source));
+        skippedIds.size > 0 ||
+        vacuousByReason.size > 0 ||
+        (claimed && !hasAssertionSignal(source, file));
       if (hard) errors.push(hollowMsg);
       else notices.push(`${hollowMsg} (pass --require-assertions to fail CI on hollow tests)`);
     }
@@ -1178,6 +1394,13 @@ for (const requirement of requirements) {
       );
       continue;
     }
+    const ambiguousHit = outcomes.find((o) => o.state === 'ambiguous');
+    if (!passedHit && ambiguousHit) {
+      errors.push(
+        `${requirement.id} is ${status === 'done' ? 'marked done' : 'required by --require-report'}, but ${REPORT} names the anchored test \"${ambiguousHit.hit.testName}\" without a file and that name is declared in more than one test file, so the run does not prove this one. Emit file locations (JUnit file=, vitest JSON, TAP location:) or give the test a unique name.`
+      );
+      continue;
+    }
     if (!passedHit) {
       errors.push(
         `${requirement.id} is ${status === 'done' ? 'marked done' : 'required by --require-report'}, but no passing test in ${REPORT} matched its anchor. Either the test did not run, it failed, or the status is stale.`
@@ -1200,42 +1423,8 @@ for (const requirement of requirements) {
 }
 
 // 6. report
-const line = (symbol, text) => console.log(`${symbol} ${text}`);
-console.log(`\nspec-check · ${path.basename(SPEC_DIR)} · ${requirements.length} requirements · ${scanned} anchored file(s) · repo ${rel(REPO) || '.'}\n`);
-
-if (passes.length) {
-  for (const pass of passes) line('✓', pass);
-}
-
-if (suppressed > 0) {
-  console.log('');
-  line('·', `${suppressed} anchor(s) ignored by @req-ignore or spec.json anchors.exclude`);
-}
-
-if (notices.length) {
-  console.log('');
-  for (const notice of notices) line('•', notice);
-}
-
-if (errors.length) {
-  console.log('');
-  for (const error of errors) line('✗', error);
-}
-
 const strictFailure = STRICT && pending > 0;
-if (strictFailure) {
-  console.log('');
-  line('✗', `--strict: ${pending} automated requirement(s) still pending`);
-}
-
 const failed = errors.length > 0 || strictFailure;
-// Lenient is the absence of both flags, so it is reported as a mode rather than
-// left implicit: a green run that proves nothing is the complaint this fix answers.
-if (!STRICT && !REQUIRE_ASSERTIONS) {
-  console.log(
-    `\n· lenient mode (${LOCAL ? '--local' : 'no flags'}): pending requirements and hollow tests are notices. CI should run --strict --require-assertions.`
-  );
-}
 // Three outcomes, not two. "PASS" on a packet where no requirement is proven is
 // the one word a reader skims and a CI log keeps, so it gets its own verdict.
 // A packet with no anchored requirements at all has no evidence. One that is fully
@@ -1254,6 +1443,7 @@ const verificationLevel = failed
         ? 'static-asserted'
         : 'anchored-only';
 
+// --json prints only JSON, so the output can be piped into jq.
 if (JSON_OUT) {
   console.log(
     JSON.stringify(
@@ -1279,6 +1469,41 @@ if (JSON_OUT) {
     )
   );
   process.exit(failed ? 1 : 0);
+}
+
+const line = (symbol, text) => console.log(`${symbol} ${text}`);
+console.log(`\nspec-check · ${path.basename(SPEC_DIR)} · ${requirements.length} requirements · ${scanned} anchored file(s) · repo ${rel(REPO) || '.'}\n`);
+
+if (passes.length) {
+  for (const pass of passes) line('✓', pass);
+}
+
+if (suppressed > 0) {
+  console.log('');
+  line('·', `${suppressed} anchor(s) ignored by @req-ignore or spec.json anchors.exclude`);
+}
+
+if (notices.length) {
+  console.log('');
+  for (const notice of notices) line('•', notice);
+}
+
+if (errors.length) {
+  console.log('');
+  for (const error of errors) line('✗', error);
+}
+
+if (strictFailure) {
+  console.log('');
+  line('✗', `--strict: ${pending} automated requirement(s) still pending`);
+}
+
+// Lenient is the absence of both flags, so it is reported as a mode rather than
+// left implicit: a green run that proves nothing is the complaint this fix answers.
+if (!STRICT && !REQUIRE_ASSERTIONS) {
+  console.log(
+    `\n· lenient mode (${LOCAL ? '--local' : 'no flags'}): pending requirements and hollow tests are notices. CI should run --strict --require-assertions.`
+  );
 }
 
 console.log(

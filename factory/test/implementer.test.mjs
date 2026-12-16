@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 import { agentModelBrokerSpec } from '../lib/agent-adapters.mjs';
+import { selectSandboxBackend } from '../lib/sandbox/backends.mjs';
 import {
   computeTranscriptDigest,
   harvestTranscripts,
@@ -294,6 +295,15 @@ test('P3.3 hard step limit aborts the loop and records the reason', async (t) =>
 });
 
 test('P3.3 acceptance: Todo CLI from Test F builds green with adapter sandboxed-agent against a cassette', async (t) => {
+  try {
+    selectSandboxBackend({ requested: 'auto', executable: process.execPath, allowChildProcess: true });
+  } catch (error) {
+    if (error?.code === 'SANDBOX_UNAVAILABLE') {
+      t.skip('sandboxed-agent requires an OS sandbox backend that can confine child processes (not available on this host)');
+      return;
+    }
+    throw error;
+  }
   const dir = mkdtempSync(path.join(os.tmpdir(), 'vld-p33-accept-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const proj = path.join(dir, 'todo-cli');
@@ -477,4 +487,21 @@ test('P3.3 acceptance: Todo CLI from Test F builds green with adapter sandboxed-
   assert.match(candidateSha, /^[a-f0-9]{40}$/, 'delivery candidate records a commit sha');
   assert.equal(git(proj, ['show', `${candidateSha}:src/todo.mjs`]), FIXED_TODO.trimEnd(), 'candidate commit contains the fixed done()');
   assert.ok(git(proj, ['show', `${candidateSha}:tests/todo.test.mjs`]).includes('@req REQ-'), 'candidate commit contains anchored tests');
+});
+
+test('tool output normalization drops the trace-warnings hint whatever the Node binary is called', async () => {
+  const { normalizeToolOutput } = await import('../agents/implementer.mjs');
+  for (const binary of ['node', 'node-22', 'nodejs', 'node.exe']) {
+    const raw = `(node:4242) SecurityWarning: The flag --allow-child-process must be used with extreme caution.\n(Use \`${binary} --trace-warnings ...\` to show where the warning was created)\nTAP version 13\n`;
+    assert.equal(normalizeToolOutput(raw), normalizeToolOutput('TAP version 13\n'), binary);
+  }
+});
+
+test('the prompt renders any Node binary spelling as node so cassettes replay across hosts', async () => {
+  const { displayExecutable } = await import('../agents/implementer.mjs');
+  for (const exe of ['/usr/bin/node', '/usr/bin/node-22', '/usr/bin/nodejs', 'C:\\Program Files\\nodejs\\node.exe', '/opt/node22']) {
+    assert.equal(displayExecutable(exe), 'node', exe);
+  }
+  assert.equal(displayExecutable('/usr/bin/python3'), 'python3');
+  assert.equal(displayExecutable('C:\\tools\\npm.cmd'), 'npm');
 });

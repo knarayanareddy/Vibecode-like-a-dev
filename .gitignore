@@ -29,6 +29,7 @@ coverage/
 # under .vld/ in version control; these execution caches/state files are machine-local.
 .vld/runtime/
 .vld/agents/
+.vld/agent-transcripts/
 .vld/workspaces.json
 .vld/catalogs/
 .vld/stores/
