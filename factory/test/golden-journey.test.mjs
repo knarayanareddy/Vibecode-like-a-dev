@@ -98,7 +98,11 @@ test('P4.1 golden journey: paragraph to PR with receipts and a verified evidence
     ['build', '--mission', 'missions/golden.json', '--adapter', 'sandboxed-agent',
       '--model', 'openai:golden-implementer',
       '--cassette', path.join(CASSETTES, 'implementer'), '--cassette-mode', 'replay',
-      '--test-cmd', JSON.stringify(TEST_CMD), '--json'],
+      '--test-cmd', JSON.stringify(TEST_CMD),
+      // The recorded fixture product predates gate-by-default builds (it has no
+      // README runbook or smoke suite); gates are proven separately, so opt out
+      // explicitly rather than re-record the implementer cassette.
+      '--no-gates', '--json'],
     { cwd: project }
   );
   assert.equal(build.code, 0, `build failed: ${build.stderr}\n${build.stdout.slice(-600)}`);

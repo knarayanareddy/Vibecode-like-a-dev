@@ -20,6 +20,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { appendEvidence } from './evidence.mjs';
 import { digest, ensureProjectDir, extensionError, ID_PATTERN, stableJson } from './extension-utils.mjs';
+import { ASSERTION_SIGNAL, SKIP_SIGNAL, stripCommentsAndMaskStrings, stripCommentsAndStrings } from './test-signals.mjs';
 
 const canonicalJson = (value) => `${stableJson(value)}\n`;
 
@@ -36,8 +37,9 @@ export const FINDING_SEVERITIES = Object.freeze(['low', 'medium', 'high', 'criti
 export const REVIEW_VERDICTS = Object.freeze(['approved', 'changes-requested', 'escalated-to-human']);
 
 const REQ_ID = /^REQ-(?:C\d{2,}|\d{3,})$/;
-const ASSERT_RE = /\b(?:assert(?:\.|_eq!|_ne!|\s|\()|expect\s*\(|Assert\.|assertEquals|assertThat|t\.(?:Fatal|Error)|should\b|\$this->assert)/;
-const SKIP_RE = /(?:\b(?:test|it|describe)\.(?:skip|only|todo)\b|#\[ignore\]|\bt\.Skip\s*\(|@pytest\.mark\.skip|\bxit\s*\(|\bxdescribe\s*\()/;
+const ASSERT_RE = ASSERTION_SIGNAL;
+// Same skip vocabulary as spec-check.mjs and `vld verify` (see ./test-signals.mjs).
+const SKIP_RE = SKIP_SIGNAL;
 const ENV_RE = /(?:process\.env\.[A-Z0-9_]+|os\.(?:environ(?:\.\w+)?|getenv)\s*[\[(]|os\.Getenv\s*\(|std::env::var\s*\(|System\.getenv\s*\(|ENV\[['"][A-Z0-9_]+)/g;
 const TAUTOLOGY_RE = /\bassert(?:\.\w+)?\(\s*(?:true|True|1)\s*\)|\bexpect\(\s*(?:true|True|1)\s*\)|\bassert(?:\.\w+)?\(\s*([A-Za-z_$][\w$]*)\s*,\s*\1\s*\)|\bassert\s+(?:True|1)\b/;
 const STRICT_ASSERT_RE = /\bassert\.(?:equal|strictEqual|deepEqual|deepStrictEqual)\s*\(|\bexpect\([^)]*\)\.(?:toBe|toEqual|toStrictEqual)\b|\bassert_(?:eq|equal)\s*\(/;
@@ -45,101 +47,282 @@ const LOOSE_ASSERT_RE = /\bassert(?:\.ok)?\(\s*[^,;)]*\)|\bexpect\([^)]*\)\.(?:t
 const MANIFEST_FILES = new Set(['package.json', 'pyproject.toml', 'requirements.txt', 'go.mod', 'Cargo.toml', 'pom.xml', 'build.gradle', 'build.gradle.kts', 'Gemfile', 'composer.json']);
 const TEST_PATH_RE = /(?:^|\/)(?:tests?|spec|__tests__)\/|\.(?:test|spec)\.[^/]+$|_test\.(?:go|py|rs)$|Test\.(?:java|kt|php)$|Tests\.cs$/;
 
+// A diff that cannot be read must fail loudly, never shrink to "no risks". The
+// buffer is sized for a repository with large committed fixtures.
+export const GIT_DIFF_MAX_BUFFER = 512 * 1024 * 1024;
+
 function gitDiff(project, baseRef, headRef) {
   const range = headRef ? `${baseRef}..${headRef}` : baseRef;
-  return execFileSync('git', ['-C', project, 'diff', '--unified=3', range], {
+  return execFileSync('git', ['-C', project, 'diff', '-M', '--unified=3', range], {
     encoding: 'utf8',
-    maxBuffer: 4 * 1024 * 1024,
+    maxBuffer: GIT_DIFF_MAX_BUFFER,
     stdio: ['ignore', 'pipe', 'pipe']
   });
 }
 
+const REQ_ANCHOR_RE = /@req\s+(REQ-(?:C\d{2,}|\d{3,}))\b/g;
+const anchorIds = (content) => [...content.matchAll(REQ_ANCHOR_RE)].map((m) => m[1]);
+const diffPath = (raw) => {
+  const value = String(raw ?? '').trim().replace(/\t.*$/, '');
+  if (value === '/dev/null') return null;
+  return value.replace(/^"|"$/g, '').replace(/^[ab]\//, '');
+};
+
 /**
  * Deterministically inspect a unified Git diff for test weakening, test skips,
  * dropped `@req` anchors, new dependencies, and newly introduced env vars.
+ *
+ * Deleted files (`+++ /dev/null`) are attributed to their old path, and
+ * assertions are also tallied per requirement across the whole diff, so deleting
+ * a strong test and re-adding the same anchors elsewhere with weaker assertions
+ * is reported rather than read as a move.
  */
 export function scanDiffRisks(diffText) {
   const files = [];
+  const deletedFiles = [];
+  const renamedFiles = [];
   const testWeakening = [];
   const skippedTests = [];
-  const droppedAnchors = [];
   const manifestChanges = [];
   const newEnvVars = new Set();
+  const removedReqsAll = new Map();
+  const addedReqsAll = new Set();
+  // requirement -> { removed, added, removedStrict, addedStrict, tautologies, files }
+  const perReq = new Map();
+  const reqStats = (id) => {
+    if (!perReq.has(id)) perReq.set(id, { removed: 0, added: 0, removedStrict: 0, addedStrict: 0, tautologies: 0, files: new Set() });
+    return perReq.get(id);
+  };
 
-  let addedTautologies = 0;
-  let removedStrict = 0;
-  let addedStrict = 0;
-  let addedLoose = 0;
-  let currentFile = null;
-  let addedAssertions = 0;
-  let removedAssertions = 0;
-  let removedReqs = new Set();
-  let addedReqs = new Set();
+  let cur = null;
+  let oldLeft = 0;
+  let newLeft = 0;
+
+  const startFile = (oldPath = null, newPath = null) => {
+    cur = {
+      oldPath, newPath, sawOld: false, sawNew: false, content: false, deleted: false, renamed: false,
+      added: 0, removed: 0, tautologies: 0, removedStrict: 0, addedStrict: 0, addedLoose: 0,
+      oldReqs: [], newReqs: []
+    };
+  };
+  const fileName = (c) => c.newPath ?? c.oldPath;
 
   const flushFile = () => {
-    if (!currentFile) return;
-    files.push(currentFile);
-    const weakenedByReplacement = addedTautologies > 0 || (removedStrict > 0 && addedLoose > 0 && addedStrict === 0);
-    if (TEST_PATH_RE.test(currentFile) && (removedAssertions > addedAssertions || weakenedByReplacement)) {
-      testWeakening.push({
-        file: currentFile,
-        removedAssertions,
-        addedAssertions,
-        detail: `${currentFile} removed ${removedAssertions} assertion(s) and added ${addedAssertions}`
-      });
-    }
-    for (const req of removedReqs) {
-      if (!addedReqs.has(req)) {
-        droppedAnchors.push({ file: currentFile, requirement: req });
+    if (!cur) return;
+    const file = fileName(cur);
+    cur.deleted = cur.deleted || (cur.sawNew && cur.newPath === null);
+    if (file) {
+      files.push(file);
+      if (cur.deleted) deletedFiles.push(file);
+      if (cur.renamed || (cur.oldPath && cur.newPath && cur.oldPath !== cur.newPath)) {
+        renamedFiles.push({ from: cur.oldPath, to: cur.newPath });
+        // The old path is gone from the tree, so it is a changed file too.
+        files.push(cur.oldPath);
       }
+      const weakenedByReplacement = cur.tautologies > 0 || (cur.removedStrict > 0 && cur.addedLoose > 0 && cur.addedStrict === 0);
+      if (TEST_PATH_RE.test(file) && (cur.removed > cur.added || weakenedByReplacement)) {
+        testWeakening.push({
+          file,
+          removedAssertions: cur.removed,
+          addedAssertions: cur.added,
+          detail: `${file}${cur.deleted ? ' (deleted)' : ''} removed ${cur.removed} assertion(s) and added ${cur.added}`
+        });
+      }
+      if (MANIFEST_FILES.has(path.posix.basename(file)) || file.endsWith('.csproj')) manifestChanges.push(file);
     }
-    if (MANIFEST_FILES.has(path.posix.basename(currentFile)) || currentFile.endsWith('.csproj')) {
-      manifestChanges.push(currentFile);
+    cur = null;
+  };
+
+  const onContent = (kind, content) => {
+    if (!cur) return;
+    cur.content = true;
+    const file = fileName(cur) ?? '';
+    const isTest = TEST_PATH_RE.test(file);
+    const ids = anchorIds(content);
+    // Track the requirement each side of the diff is currently inside.
+    if (ids.length > 0) {
+      if (kind !== '+') cur.oldReqs = ids;
+      if (kind !== '-') cur.newReqs = ids;
+    }
+    if (kind === ' ') return;
+    const code = stripCommentsAndStrings(content, file);
+    const masked = stripCommentsAndMaskStrings(content, file);
+    const isAssert = ASSERT_RE.test(code);
+    const isStrict = STRICT_ASSERT_RE.test(masked);
+    if (kind === '+') {
+      if (isAssert) cur.added += 1;
+      if (TAUTOLOGY_RE.test(masked)) cur.tautologies += 1;
+      if (isStrict) cur.addedStrict += 1;
+      else if (LOOSE_ASSERT_RE.test(masked)) cur.addedLoose += 1;
+      if (SKIP_RE.test(code)) skippedTests.push({ file, snippet: content.trim().slice(0, 120) });
+      for (const id of ids) addedReqsAll.add(id);
+      for (const m of content.matchAll(ENV_RE)) newEnvVars.add(m[0].slice(0, 80));
+      if (isTest) {
+        for (const id of cur.newReqs) {
+          const st = reqStats(id);
+          st.files.add(file);
+          if (isAssert) st.added += 1;
+          if (isStrict) st.addedStrict += 1;
+          if (TAUTOLOGY_RE.test(masked)) st.tautologies += 1;
+        }
+      }
+    } else {
+      if (isAssert) cur.removed += 1;
+      if (isStrict) cur.removedStrict += 1;
+      for (const id of ids) {
+        if (!removedReqsAll.has(id)) removedReqsAll.set(id, file);
+      }
+      if (isTest) {
+        for (const id of cur.oldReqs) {
+          const st = reqStats(id);
+          st.files.add(file);
+          if (isAssert) st.removed += 1;
+          if (isStrict) st.removedStrict += 1;
+        }
+      }
     }
   };
 
   for (const line of String(diffText ?? '').split(/\r?\n/)) {
-    const header = line.match(/^\+\+\+ b\/(.+)$/);
-    if (header) {
+    // Inside a counted hunk every line is content, even one that starts with `--- `.
+    if (oldLeft > 0 || newLeft > 0) {
+      const kind = line[0];
+      if (kind === '+') { newLeft -= 1; onContent('+', line.slice(1)); continue; }
+      if (kind === '-') { oldLeft -= 1; onContent('-', line.slice(1)); continue; }
+      if (kind === ' ' || line === '') { oldLeft -= 1; newLeft -= 1; onContent(' ', line.slice(1)); continue; }
+      if (kind === '\\') continue;
+      oldLeft = 0;
+      newLeft = 0;
+    }
+    const git = line.match(/^diff --git (?:"?a\/(.+?)"?) (?:"?b\/(.+?)"?)$/);
+    if (git) {
       flushFile();
-      currentFile = header[1];
-      addedAssertions = 0;
-      removedAssertions = 0;
-      addedTautologies = 0;
-      removedStrict = 0;
-      addedStrict = 0;
-      addedLoose = 0;
-      removedReqs = new Set();
-      addedReqs = new Set();
+      startFile(git[1], git[2]);
       continue;
     }
-    if (!currentFile || line.startsWith('--- ') || line.startsWith('@@')) continue;
-    if (line.startsWith('+')) {
-      const content = line.slice(1);
-      if (ASSERT_RE.test(content)) addedAssertions += 1;
-      if (TAUTOLOGY_RE.test(content)) addedTautologies += 1;
-      if (STRICT_ASSERT_RE.test(content)) addedStrict += 1;
-      else if (LOOSE_ASSERT_RE.test(content)) addedLoose += 1;
-      if (SKIP_RE.test(content)) skippedTests.push({ file: currentFile, snippet: content.trim().slice(0, 120) });
-      for (const m of content.matchAll(/@req\s+(REQ-(?:C\d{2,}|\d{3,}))\b/g)) addedReqs.add(m[1]);
-      for (const m of content.matchAll(ENV_RE)) newEnvVars.add(m[0].slice(0, 80));
-    } else if (line.startsWith('-')) {
-      const content = line.slice(1);
-      if (ASSERT_RE.test(content)) removedAssertions += 1;
-      if (STRICT_ASSERT_RE.test(content)) removedStrict += 1;
-      for (const m of content.matchAll(/@req\s+(REQ-(?:C\d{2,}|\d{3,}))\b/g)) removedReqs.add(m[1]);
+    if (cur && !cur.content) {
+      if (/^deleted file mode /.test(line)) { cur.deleted = true; continue; }
+      const renameFrom = line.match(/^rename from (.+)$/);
+      if (renameFrom) { cur.oldPath = renameFrom[1]; cur.renamed = true; continue; }
+      const renameTo = line.match(/^rename to (.+)$/);
+      if (renameTo) { cur.newPath = renameTo[1]; cur.renamed = true; continue; }
     }
+    const minus = line.match(/^--- (\/dev\/null|a\/.+|"a\/.+")$/);
+    if (minus) {
+      if (!cur || cur.content || cur.sawOld || cur.sawNew) {
+        flushFile();
+        startFile();
+      }
+      cur.sawOld = true;
+      cur.oldPath = diffPath(minus[1]);
+      continue;
+    }
+    const plus = line.match(/^\+\+\+ (\/dev\/null|b\/.+|"b\/.+")$/);
+    if (plus) {
+      if (!cur || cur.content || cur.sawNew) {
+        flushFile();
+        startFile();
+      }
+      cur.sawNew = true;
+      cur.newPath = diffPath(plus[1]);
+      if (cur.newPath === null) cur.deleted = true;
+      continue;
+    }
+    const hunk = line.match(/^@@ -\d+(?:,(\d+))? \+\d+(?:,(\d+))? @@/);
+    if (hunk) {
+      oldLeft = hunk[1] === undefined ? 1 : Number(hunk[1]);
+      newLeft = hunk[2] === undefined ? 1 : Number(hunk[2]);
+      if (cur) {
+        // A hunk may start mid-test, so nothing is known about the enclosing anchor.
+        cur.oldReqs = [];
+        cur.newReqs = [];
+      }
+      continue;
+    }
+    // Hand-written diffs without hunk headers: read +/- lines directly.
+    if (!cur) continue;
+    if (line.startsWith('+')) onContent('+', line.slice(1));
+    else if (line.startsWith('-')) onContent('-', line.slice(1));
+    else if (line.startsWith(' ')) onContent(' ', line.slice(1));
   }
   flushFile();
 
+  // An anchor is dropped when it leaves the diff entirely, not when it moves files.
+  const droppedAnchors = [...removedReqsAll]
+    .filter(([id]) => !addedReqsAll.has(id))
+    .map(([requirement, file]) => ({ file, requirement }));
+
+  // Per requirement across the whole diff: fewer or weaker assertions now prove it.
+  const flagged = new Set(testWeakening.map((w) => w.file));
+  for (const [requirement, st] of [...perReq].sort(([a], [b]) => a.localeCompare(b))) {
+    const weaker = st.removed > st.added || st.tautologies > 0 || (st.removedStrict > 0 && st.addedStrict < st.removedStrict);
+    if (!weaker || [...st.files].every((file) => flagged.has(file))) continue;
+    const involved = [...st.files].sort();
+    testWeakening.push({
+      file: involved.join(', '),
+      requirement,
+      removedAssertions: st.removed,
+      addedAssertions: st.added,
+      detail: `${requirement} lost assertion strength across ${involved.join(', ')}: removed ${st.removed} assertion(s) (${st.removedStrict} strict), added ${st.added} (${st.addedStrict} strict)`
+    });
+  }
+
   return {
     changedFiles: files,
+    deletedFiles,
+    renamedFiles,
     testWeakening,
     skippedTests,
     droppedAnchors,
     manifestChanges,
     newEnvVars: [...newEnvVars].sort()
   };
+}
+
+/**
+ * Compare a base `spec.json` with the current one for changes that turn a strict
+ * FAIL into a PASS without any code: a requirement removed, an automated
+ * requirement downgraded to manual/gate, or `anchors.exclude` grown.
+ */
+export function diffSpecWeakening(baseSpec, headSpec) {
+  const findings = [];
+  if (!baseSpec || typeof baseSpec !== 'object') return findings;
+  const headById = new Map((headSpec?.requirements ?? []).map((r) => [r?.id, r]));
+  for (const requirement of baseSpec.requirements ?? []) {
+    if (!requirement?.id) continue;
+    const now = headById.get(requirement.id);
+    if (!now) {
+      findings.push({ kind: 'removed-requirement', requirement: requirement.id, detail: `spec.json no longer contains ${requirement.id} (${requirement.title ?? requirement.key ?? 'untitled'})` });
+    } else if (requirement.verify === 'automated' && now.verify !== 'automated') {
+      findings.push({ kind: 'verify-downgrade', requirement: requirement.id, detail: `${requirement.id} verify changed from automated to ${now.verify ?? 'nothing'}` });
+    }
+  }
+  const baseExclude = new Set(Array.isArray(baseSpec.anchors?.exclude) ? baseSpec.anchors.exclude : []);
+  const grown = (Array.isArray(headSpec?.anchors?.exclude) ? headSpec.anchors.exclude : []).filter((glob) => !baseExclude.has(glob));
+  if (grown.length > 0) {
+    findings.push({ kind: 'anchor-exclusion-growth', detail: `spec.json anchors.exclude gained ${grown.map((g) => JSON.stringify(g)).join(', ')}` });
+  }
+  return findings;
+}
+
+/** Read `<packetDir>/spec.json` as it was at a Git ref; null when it did not exist there. */
+export function readSpecAtRef(project, packetDir, ref) {
+  const rel = path.relative(project, path.resolve(project, packetDir, 'spec.json')).split(path.sep).join('/');
+  let text;
+  try {
+    text = execFileSync('git', ['-C', project, 'show', `${ref}:${rel}`], {
+      encoding: 'utf8',
+      maxBuffer: GIT_DIFF_MAX_BUFFER,
+      stdio: ['ignore', 'pipe', 'pipe']
+    });
+  } catch {
+    return null;
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
 }
 
 /** Determine whether a packet requires mandatory human escalation on review. */
@@ -175,6 +358,8 @@ export function prepareReviewPacket({
   const rawDiff = diffText !== null ? String(diffText) : gitDiff(project, baseRef, headRef);
   const diffDigest = digest(rawDiff);
   const risks = scanDiffRisks(rawDiff);
+  // Editing spec.json can turn a strict FAIL into a PASS with no code change.
+  risks.specWeakening = diffText !== null ? [] : diffSpecWeakening(readSpecAtRef(project, packetDir, baseRef), spec);
   const escalation = requiresHumanReview(spec);
   const filterSet = Array.isArray(requirementIds) && requirementIds.length > 0 ? new Set(requirementIds) : null;
   const governing = (spec.requirements ?? [])
@@ -291,9 +476,9 @@ export function validateReviewReport(report, {
   }
 
   if (diffRisks) {
-    const unaddressedWeakening = (diffRisks.testWeakening?.length ?? 0) + (diffRisks.skippedTests?.length ?? 0) + (diffRisks.droppedAnchors?.length ?? 0);
+    const unaddressedWeakening = (diffRisks.testWeakening?.length ?? 0) + (diffRisks.skippedTests?.length ?? 0) + (diffRisks.droppedAnchors?.length ?? 0) + (diffRisks.specWeakening?.length ?? 0);
     if (report.verdict === 'approved' && unaddressedWeakening > 0 && report.testWeakeningJustified !== true) {
-      errors.push('cannot approve a diff that weakens, skips or drops test anchors without explicit justification');
+      errors.push('cannot approve a diff that weakens, skips or drops test anchors (or weakens spec.json) without explicit justification');
     }
   }
 

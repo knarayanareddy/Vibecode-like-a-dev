@@ -49,8 +49,8 @@ const JVM_ATTR_DECL = /^\s*@(?:Test|ParameterizedTest|RepeatedTest|Property|Test
 const CS_ATTR_DECL = /^\s*\[(?:Fact|Theory|Test|TestMethod|DataTestMethod)(?:\s*\(|\s*\])/;
 const PHP_TEST_DECL = /^\s*(?:public\s+)?function\s+(test\w*)\s*\(/i;
 const JS_FN_DECL = /^\s*(?:export\s+)?(?:async\s+)?function\s+(test\w*)\s*\(/;
-const JS_LEAF_DECL = /^\s*(?:(?:Deno|Bun)\.)?(?:test|it|specify|scenario)(?:\.(?:only|skip|todo|concurrent|sequential))?(?:\s*\.\s*each\s*\([^)]*\))?\s*\(\s*(?:(['"`])((?:\\.|(?!\1).)*)\1)?/;
-const JS_SUITE_DECL = /^\s*describe(?:\.(?:only|skip|todo|concurrent|sequential))?(?:\s*\.\s*each\s*\([^)]*\))?\s*\(\s*(?:(['"`])((?:\\.|(?!\1).)*)\1)?/;
+const JS_LEAF_DECL = /^\s*(?:(?:Deno|Bun)\.)?(?:test|it|specify|scenario)(?:\.(?:only|skip|todo|concurrent|sequential))?(?:\.(?:skipIf|runIf)\s*\([^)]*\)|\s*\.\s*each\s*\([^)]*\))?\s*\(\s*(?:(['"`])((?:\\.|(?!\1).)*)\1)?/;
+const JS_SUITE_DECL = /^\s*(?:describe|suite)(?:\.(?:only|skip|todo|concurrent|sequential))?(?:\.(?:skipIf|runIf)\s*\([^)]*\)|\s*\.\s*each\s*\([^)]*\))?\s*\(\s*(?:(['"`])((?:\\.|(?!\1).)*)\1)?/;
 const RB_SUITE_DECL = /^(\s*)(?:RSpec\.)?(?:describe|context)\b.*\bdo\b/;
 
 /** Strip single-line comments and string literal contents so brace/paren counts stay accurate. */

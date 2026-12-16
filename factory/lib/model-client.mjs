@@ -192,6 +192,18 @@ function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+/**
+ * An API key travels only over https or to a loopback host (the same rule as
+ * runtime-client): a plain-http remote base URL would expose it on the wire.
+ */
+function assertKeyBearingEndpoint(root) {
+  let url;
+  try { url = new URL(root); } catch { throw modelError('MODEL_CONFIG_INVALID', 'model base URL is invalid'); }
+  const loopback = ['127.0.0.1', 'localhost', '[::1]', '::1'].includes(url.hostname);
+  if (url.protocol === 'https:' || (url.protocol === 'http:' && loopback)) return;
+  throw modelError('MODEL_ENDPOINT_HTTPS_REQUIRED', 'refusing to send an API key to a non-loopback base URL that is not https');
+}
+
 /** Format provider-specific request URL, headers, and body. */
 export function buildProviderHttpRequest({
   provider,
@@ -208,6 +220,7 @@ export function buildProviderHttpRequest({
   brokerToken = null
 }) {
   const root = String(baseUrl || DEFAULT_BASE_URL[provider] || '').replace(/\/+$/, '');
+  if (apiKey) assertKeyBearingEndpoint(root);
   if (provider === 'anthropic') {
     const anthropicMessages = messages.map((msg) => {
       if (msg.role === 'tool') {

@@ -10,9 +10,10 @@
  *   Modifying, deleting, inserting or reordering any line invalidates the chain.
  */
 
-import { existsSync, lstatSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, lstatSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statSync, writeFileSync, writeSync } from 'node:fs';
 import path from 'node:path';
 import { digest, ensureProjectDir, extensionError, ID_PATTERN, stableJson } from './extension-utils.mjs';
+import { hostKeyId, hostMac, loadHostKey, macEquals } from './host-key.mjs';
 
 const canonicalJson = (value) => `${stableJson(value)}\n`;
 
@@ -110,12 +111,113 @@ function parseLedgerLines(file) {
   return { lines, entries, parseErrors };
 }
 
+// The head checkpoint (`evidence.head.json` beside the ledger) records the entry
+// count and head hash after every append. A hash chain alone cannot detect a
+// truncated tail or a deleted ledger, because a shorter chain is still a valid
+// chain; the checkpoint makes both visible. It carries `mac`, an HMAC-SHA256 under
+// the host-held key (factory/lib/host-key.mjs) over {entries, headHash}, so a
+// workspace writer that cannot read the host user's state directory cannot rewrite
+// the ledger and recompute a matching checkpoint. It does not stop the same OS user,
+// and it cannot detect a rollback to an older genuine checkpoint plus a matching
+// truncation: anchor `headHash` from `vld evidence verify --json` somewhere the
+// agent cannot write (a commit, a CI artifact) when that matters.
+const checkpointPath = (ledgerFile) => path.join(path.dirname(ledgerFile), 'evidence.head.json');
+const CHECKPOINT_SCHEMA_VERSION = 2;
+const CHECKPOINT_MAC_DOMAIN = 'vld-evidence-head-v2';
+const checkpointMac = (entries, headHash, key) => hostMac(CHECKPOINT_MAC_DOMAIN, stableJson({ entries, headHash }), key);
+
+function checkCheckpointMac(value) {
+  if (typeof value.mac !== 'string' || !SHA256_HEX.test(value.mac) || !/^[a-f0-9]{16}$/.test(String(value.keyId ?? ''))) {
+    return 'evidence head checkpoint has no valid host-key MAC (rewritten or pre-MAC checkpoint)';
+  }
+  let key;
+  try {
+    key = loadHostKey({ create: false });
+  } catch (error) {
+    return `evidence head checkpoint MAC cannot be checked: ${error.message}`;
+  }
+  if (!key) return 'evidence head checkpoint MAC cannot be checked: no host key exists on this host';
+  if (macEquals(checkpointMac(value.entries, value.headHash, key), value.mac)) return null;
+  return value.keyId === hostKeyId(key)
+    ? 'evidence head checkpoint MAC mismatch (rewritten checkpoint)'
+    : 'evidence head checkpoint MAC names a different host key (rewritten checkpoint, or written on another host)';
+}
+
+function readCheckpoint(ledgerFile) {
+  const file = checkpointPath(ledgerFile);
+  if (!existsSync(file)) return { exists: false };
+  try {
+    const value = JSON.parse(readFileSync(file, 'utf8'));
+    if (!Number.isSafeInteger(value?.entries) || value.entries < 0 || !SHA256_HEX.test(String(value?.headHash ?? ''))) {
+      return { exists: true, error: 'evidence head checkpoint is malformed' };
+    }
+    const macError = checkCheckpointMac(value);
+    if (macError) return { exists: true, error: macError };
+    return { exists: true, entries: value.entries, headHash: value.headHash };
+  } catch (error) {
+    return { exists: true, error: `evidence head checkpoint is unreadable: ${error.message}` };
+  }
+}
+
+function writeCheckpoint(ledgerFile, entries, headHash) {
+  const file = checkpointPath(ledgerFile);
+  const temp = `${file}.${process.pid}.tmp`;
+  const key = loadHostKey();
+  const mac = checkpointMac(entries, headHash, key);
+  writeFileSync(temp, `${JSON.stringify({ schemaVersion: CHECKPOINT_SCHEMA_VERSION, entries, headHash, keyId: hostKeyId(key), mac })}\n`, 'utf8');
+  renameSync(temp, file);
+}
+
+const LOCK_STALE_MS = 30_000;
+const LOCK_WAIT_MS = 15_000;
+const sleepSync = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+
+/** Exclusive cross-process lock so concurrent appends cannot interleave read-modify-write. */
+function withLedgerLock(ledgerFile, fn) {
+  mkdirSync(path.dirname(ledgerFile), { recursive: true });
+  const lock = `${ledgerFile}.lock`;
+  const deadline = Date.now() + LOCK_WAIT_MS;
+  let fd = null;
+  while (fd === null) {
+    try {
+      fd = openSync(lock, 'wx');
+      writeSync(fd, String(process.pid));
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      try {
+        if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) rmSync(lock, { force: true });
+      } catch {}
+      if (Date.now() > deadline) throw extensionError(`evidence ledger is locked by another process (${lock})`, 'EVIDENCE_LOCKED');
+      sleepSync(10 + Math.floor(Math.random() * 20));
+    }
+  }
+  try {
+    return fn();
+  } finally {
+    closeSync(fd);
+    rmSync(lock, { force: true });
+  }
+}
+
 /**
  * Verify the entire hash-chained `evidence.jsonl` ledger from genesis to head.
  */
 export function verifyEvidenceChain({ projectDir = '.', file = DEFAULT_LEDGER_REL } = {}) {
   const resolved = safeProjectFile(projectDir, file);
+  const checkpoint = readCheckpoint(resolved.file);
   if (!existsSync(resolved.file)) {
+    if (checkpoint.exists) {
+      return {
+        ok: false,
+        exists: false,
+        file: resolved.file,
+        entries: 0,
+        headHash: GENESIS_HASH,
+        firstBrokenSeq: 1,
+        errors: [checkpoint.error ?? `evidence ledger is missing but its head checkpoint records ${checkpoint.entries} entries (deleted ledger)`],
+        records: []
+      };
+    }
     return {
       ok: true,
       exists: false,
@@ -172,6 +274,20 @@ export function verifyEvidenceChain({ projectDir = '.', file = DEFAULT_LEDGER_RE
     expectedSeq += 1;
   }
 
+  if (checkpoint.error) {
+    errors.push(checkpoint.error);
+  } else if (checkpoint.exists) {
+    if (records.length < checkpoint.entries) {
+      errors.push(`ledger has ${records.length} entries but its head checkpoint records ${checkpoint.entries} (truncated ledger)`);
+      if (firstBrokenSeq === null) firstBrokenSeq = records.length + 1;
+    } else if (records[checkpoint.entries - 1] && records[checkpoint.entries - 1].hash !== checkpoint.headHash) {
+      errors.push(`entry ${checkpoint.entries} does not match the head checkpoint hash (rewritten ledger)`);
+      if (firstBrokenSeq === null) firstBrokenSeq = checkpoint.entries;
+    } else if (checkpoint.entries === 0 && checkpoint.headHash !== GENESIS_HASH) {
+      errors.push('head checkpoint is inconsistent with an empty ledger');
+    }
+  }
+
   return {
     ok: errors.length === 0,
     exists: true,
@@ -203,6 +319,14 @@ export function appendEvidence({
   if (typeof at !== 'string' || Number.isNaN(new Date(at).getTime())) {
     throw extensionError('evidence timestamp must be a valid ISO-8601 string', 'INVALID_EVIDENCE_TIME');
   }
+  const ledgerFile = safeProjectFile(projectDir, file).file;
+  return withLedgerLock(ledgerFile, () => appendLocked({ projectDir, file, kind, actor, subject, payload, at }));
+}
+
+function appendLocked({ projectDir, file, kind, actor, subject, payload, at }) {
+  // Load (or create) the host key before touching the ledger, so a key failure can
+  // never leave an appended entry without a matching keyed checkpoint.
+  loadHostKey();
   const chain = verifyEvidenceChain({ projectDir, file });
   if (!chain.ok) {
     throw extensionError(
@@ -228,7 +352,10 @@ export function appendEvidence({
   const serialized = `${JSON.stringify(record)}\n`;
   const existing = existsSync(chain.file) ? readFileSync(chain.file, 'utf8') : '';
   const prefix = existing.length > 0 && !existing.endsWith('\n') ? `${existing}\n` : existing;
-  writeFileSync(chain.file, `${prefix}${serialized}`, 'utf8');
+  const temp = `${chain.file}.${process.pid}.tmp`;
+  writeFileSync(temp, `${prefix}${serialized}`, 'utf8');
+  renameSync(temp, chain.file);
+  writeCheckpoint(chain.file, record.seq, record.hash);
   return { ok: true, file: chain.file, entry: record, headHash: record.hash, entries: record.seq };
 }
 

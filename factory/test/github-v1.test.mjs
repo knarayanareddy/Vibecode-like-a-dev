@@ -41,10 +41,10 @@ test('M8 GitHub adapter reads fixture checks/reviews and requests merge only aft
   const reviewed = plan(); const calls = []; const client = fixtureClient([
     response(pull()),
     response({ check_runs: [{ name: 'check', head_sha: SHA, status: 'completed', conclusion: 'success' } ] }),
-    response([{ id: 1, submitted_at: '2026-11-02T00:00:00Z', commit_id: SHA, state: 'APPROVED', user: { login: 'independent-reviewer' } }]),
+    response([{ id: 1, submitted_at: '2026-11-02T00:00:00Z', commit_id: SHA, state: 'APPROVED', user: { login: 'independent-reviewer' }, author_association: 'MEMBER' }]),
     response(pull()),
     response({ check_runs: [{ name: 'check', head_sha: SHA, status: 'completed', conclusion: 'success' } ] }),
-    response([{ id: 1, submitted_at: '2026-11-02T00:00:00Z', commit_id: SHA, state: 'APPROVED', user: { login: 'independent-reviewer' } }]),
+    response([{ id: 1, submitted_at: '2026-11-02T00:00:00Z', commit_id: SHA, state: 'APPROVED', user: { login: 'independent-reviewer' }, author_association: 'MEMBER' }]),
     response({ merged: true, sha: 'e'.repeat(40), message: 'Pull Request successfully merged' })
   ], calls);
   const facts = await inspectGitHubPullRequest({ client, plan: reviewed, pullNumber: 42 });
@@ -69,7 +69,7 @@ test('M8 GitHub adapter normalizes credential, rate-limit and malformed-response
   const timeout = createGitHubV1Client({ token: 'example-auth-material', timeoutMs: 100, fetchImpl: (_url, request) => new Promise((_, reject) => request.signal.addEventListener('abort', () => reject(new Error('aborted')), { once: true })) });
   await assert.rejects(() => publishGitHubPullRequest({ client: timeout, plan: plan() }), (error) => error.code === 'GITHUB_NETWORK_FAILED');
   const ambiguous = fixtureClient([
-    response(pull()), response({ check_runs: [{ name: 'check', head_sha: SHA, status: 'completed', conclusion: 'success' }] }), response([{ id: 1, submitted_at: '2026-11-02T00:00:00Z', commit_id: SHA, state: 'APPROVED', user: { login: 'independent-reviewer' } }]), response({ merged: false, sha: SHA })
+    response(pull()), response({ check_runs: [{ name: 'check', head_sha: SHA, status: 'completed', conclusion: 'success' }] }), response([{ id: 1, submitted_at: '2026-11-02T00:00:00Z', commit_id: SHA, state: 'APPROVED', user: { login: 'independent-reviewer' }, author_association: 'MEMBER' }]), response({ merged: false, sha: SHA })
   ], []);
   await assert.rejects(() => requestGitHubMerge({ client: ambiguous, plan: plan(), pullNumber: 42 }), (error) => error.code === 'GITHUB_MERGE_AMBIGUOUS');
 });
@@ -94,8 +94,8 @@ test('M8 GitHub preflight exhausts pages and fails closed on newer pending/failu
       if (pathname.includes('/reviews?')) {
         return {
           result: [
-            { id: 10, submitted_at: '2026-11-01T00:00:00Z', commit_id: SHA, state: 'APPROVED', user: { login: 'reviewer' } },
-            { id: 11, submitted_at: '2026-11-02T00:00:00Z', commit_id: 'd'.repeat(40), state: 'APPROVED', user: { login: 'stale-reviewer' } }
+            { id: 10, submitted_at: '2026-11-01T00:00:00Z', commit_id: SHA, state: 'APPROVED', user: { login: 'reviewer' }, author_association: 'MEMBER' },
+            { id: 11, submitted_at: '2026-11-02T00:00:00Z', commit_id: 'd'.repeat(40), state: 'APPROVED', user: { login: 'stale-reviewer' }, author_association: 'MEMBER' }
           ],
           next: '/reviews-page-2'
         };

@@ -149,17 +149,41 @@ function latestChecks(checks, headSha) {
   return [...byName.values()].map((check) => ({ name: check.name, status: check.status, conclusion: check.conclusion ?? null, id: Number.isSafeInteger(check.id) ? check.id : null }));
 }
 
-function latestReviews(reviews, headSha) {
+// Only reviewers GitHub reports as holding repository authority can approve.
+const TRUSTED_REVIEW_ASSOCIATIONS = new Set(['OWNER', 'MEMBER', 'COLLABORATOR']);
+const DECISIVE_REVIEW_STATES = new Set(['APPROVED', 'CHANGES_REQUESTED', 'DISMISSED']);
+
+/** Each reviewer's latest decisive review. A later COMMENTED review does not withdraw a change request. */
+function latestReviews(reviews) {
   const byUser = new Map();
   for (const review of reviews) {
-    if (!object(review) || !object(review.user) || !safeLine(review.user.login, 120)) continue;
-    // A review on another commit cannot approve this immutable candidate. GitHub's
-    // review payload exposes commit_id for exactly this purpose.
-    if (review.commit_id !== headSha) continue;
+    if (!object(review) || !object(review.user) || !safeLine(review.user.login, 120) || !DECISIVE_REVIEW_STATES.has(review.state)) continue;
     const old = byUser.get(review.user.login);
     if (!old || later(review, old)) byUser.set(review.user.login, review);
   }
   return [...byUser.values()];
+}
+
+function reviewApproval(reviews, headSha) {
+  const effective = latestReviews(reviews);
+  // Any reviewer's outstanding change request blocks, whichever commit it was on.
+  if (effective.some((review) => review.state === 'CHANGES_REQUESTED')) return false;
+  // A review on another commit cannot approve this immutable candidate; GitHub's
+  // review payload exposes commit_id for exactly this purpose.
+  return effective.some((review) => review.state === 'APPROVED' && review.commit_id === headSha && TRUSTED_REVIEW_ASSOCIATIONS.has(review.author_association));
+}
+
+/** A pinned required check passes only on a run reported by the expected GitHub App. */
+function requiredCheckPassed(required, checks, headSha) {
+  const pinned = typeof required === 'string' ? { name: required } : required;
+  let latest = null;
+  for (const check of checks) {
+    if (!object(check) || check.name !== pinned.name || check.head_sha !== headSha) continue;
+    if (pinned.appId !== undefined && check.app?.id !== pinned.appId) continue;
+    if (pinned.appSlug !== undefined && check.app?.slug !== pinned.appSlug) continue;
+    if (!latest || later(check, latest)) latest = check;
+  }
+  return Boolean(latest) && latest.status === 'completed' && latest.conclusion === 'success';
 }
 
 /** Read only the remote check/review facts for the reviewed plan's exact head SHA. */
@@ -176,10 +200,10 @@ export async function inspectGitHubPullRequest({ client, plan, pullNumber } = {}
   const completed = latestChecks(checks, plan.headSha);
   // A required name passes only if its *latest* run completed successfully. A
   // newer pending/failing rerun defeats an older success rather than being hidden
-  // by `some(success)`.
-  const requiredChecksPassed = plan.requiredChecks.every((name) => completed.some((check) => check.name === name && check.status === 'completed' && check.conclusion === 'success'));
-  const effectiveReviews = latestReviews(reviews, plan.headSha);
-  const approved = effectiveReviews.some((review) => review.state === 'APPROVED');
+  // by `some(success)`. A check pinned to an app ignores same-named runs from any
+  // other app, so a job added by the pull request itself cannot satisfy it.
+  const requiredChecksPassed = plan.requiredChecks.every((required) => requiredCheckPassed(required, checks, plan.headSha));
+  const approved = reviewApproval(reviews, plan.headSha);
   return { planDigest: plan.digest, pullRequest, checks: completed, requiredChecksPassed, githubApproval: approved };
 }
 /** Post a secret-redacted VLD verification and evidence comment after checking PR SHA identity. */
@@ -219,6 +243,8 @@ export async function postGitHubEvidenceComment({ client, plan, pullNumber, summ
 /** Request GitHub's merge endpoint only after remote facts still match the exact plan. */
 export async function requestGitHubMerge({ client, plan, pullNumber } = {}) {
   if (plan?.allowMergeRequest !== true) throw extensionError('GitHub merge request is not enabled by the reviewed plan', 'GITHUB_MERGE_NOT_ALLOWED');
+  checkedPlan(plan);
+  if (plan.requiredChecks.length === 0) throw extensionError('GitHub merge request needs at least one required check in the reviewed plan', 'GITHUB_MERGE_CHECKS_REQUIRED');
   const facts = await inspectGitHubPullRequest({ client, plan, pullNumber });
   if (facts.pullRequest?.draft) throw extensionError('draft pull requests cannot be merged; republish the pull request as ready first', 'GITHUB_MERGE_DRAFT');
   if (!facts.requiredChecksPassed || (plan.requireGitHubApproval && !facts.githubApproval)) throw extensionError('GitHub remote checks/review facts do not satisfy the reviewed plan', 'GITHUB_MERGE_GATES_UNMET');

@@ -1,7 +1,10 @@
 name: release
 
-# Governed v0.20+ release pipeline: full verification, CycloneDX 1.5 SBOM,
-# npm OIDC provenance publishing, and signed GitHub Release artefacts.
+# Governed release pipeline: full verification, CycloneDX 1.5 SBOM, npm publish with
+# provenance (OIDC id-token), and a GitHub Release carrying the tarball, SBOM and
+# SHA-256 checksums. A manual dispatch is always a dry run: it verifies and uploads the
+# bundle as a workflow artifact but never publishes. A tag push publishes, and fails
+# loudly (before creating a GitHub Release) if the NPM_TOKEN secret is missing.
 permissions:
   contents: read
 
@@ -10,12 +13,6 @@ on:
     tags:
       - 'v*.*.*'
   workflow_dispatch:
-    inputs:
-      dry_run:
-        description: 'Build, verify and upload tarball + SBOM without publishing'
-        required: false
-        default: true
-        type: boolean
 
 jobs:
   release:
@@ -25,7 +22,6 @@ jobs:
     permissions:
       contents: write
       id-token: write
-      attestations: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -34,14 +30,7 @@ jobs:
           node-version-file: '.nvmrc'
           registry-url: 'https://registry.npmjs.org'
 
-      - name: Full compiler, runtime, sandbox, eval, README & SBOM gate
-        run: |
-          npm run check
-          node scripts/check-readme-metrics.mjs
-          node scripts/generate-sbom.mjs --check
-          node factory/cli.mjs sandbox conformance
-
-      - name: Verify Git tag matches package.json version
+      - name: Verify Git tag, package.json version, and CHANGELOG
         id: meta
         run: |
           PKG_VER="$(node -p "require('./package.json').version")"
@@ -50,6 +39,23 @@ jobs:
             echo "::error::Git tag ${GITHUB_REF_NAME} does not match package.json version v${PKG_VER}"
             exit 1
           fi
+          node <<'EOF'
+          const fs = require('node:fs');
+          const ver = require('./package.json').version;
+          const escaped = ver.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          const changelog = fs.readFileSync('CHANGELOG.md', 'utf8');
+          if (!new RegExp(`^## \\[${escaped}\\] - \\d{4}-\\d{2}-\\d{2}\\b`, 'm').test(changelog)) {
+            console.error(`::error::CHANGELOG.md is missing a dated release section for ${ver}`);
+            process.exit(1);
+          }
+          EOF
+
+      - name: Full compiler, runtime, sandbox, eval, README & SBOM gate
+        run: |
+          npm run check
+          node scripts/check-readme-metrics.mjs
+          node scripts/generate-sbom.mjs --check
+          node factory/cli.mjs sandbox conformance
 
       - name: Pack deterministic tarball and SHA-256 checksums
         id: pack
@@ -69,10 +75,15 @@ jobs:
           retention-days: 30
 
       - name: Publish to npm with OIDC provenance
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && env.NODE_AUTH_TOKEN != ''
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
         env:
           NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-        run: npm publish "${{ steps.pack.outputs.tarball }}" --provenance --access public
+        run: |
+          if [[ -z "${NODE_AUTH_TOKEN}" ]]; then
+            echo "::error::NPM_TOKEN secret is not configured; refusing a GitHub Release without an npm publish"
+            exit 1
+          fi
+          npm publish "${{ steps.pack.outputs.tarball }}" --provenance --access public
 
       - name: Publish GitHub Release with SBOM and SHA-256 checksums
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')

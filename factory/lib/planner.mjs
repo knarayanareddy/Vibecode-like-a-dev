@@ -418,6 +418,17 @@ export function buildPlan(
   const { requirements: catalogRequirements } = selectRequirements(profile, merged.catalog, rigor, previousIds);
   const compiledRules = compileProfileRules(profile, catalogRequirements, previousIds);
   const requirements = compiledRules.requirements;
+  // Rule 16: ids that a predecessor packet handed out and that no requirement holds
+  // now are retired for good. The packet records them so every later compile treats
+  // them as used, not just the next one (the previous spec.json alone only knows
+  // the requirements it still lists).
+  const currentIds = new Set(requirements.map((requirement) => requirement.id));
+  const retiredById = new Map();
+  for (const [key, id] of Object.entries(previousIds)) {
+    if (!/^REQ-(?:C\d{2,}|\d{3,})$/.test(String(id)) || currentIds.has(id)) continue;
+    if (!retiredById.has(id)) retiredById.set(id, { id, key: key.startsWith('__retired__') ? null : key });
+  }
+  const retiredRequirementIds = [...retiredById.values()].sort((a, b) => a.id.localeCompare(b.id));
   const gates = collectGates(profile, policy, rigor, selected, overlayGates(resolved.overlays));
   const docs = policy.requiredDocs[rigor.packet];
   const riskHints = scanRiskHints(profile);
@@ -473,6 +484,7 @@ export function buildPlan(
     skipped: selection.skipped,
     overlays: merged.provenance,
     requirements,
+    retiredRequirementIds,
     customRules: compiledRules.pins,
     gates,
     riskHints,

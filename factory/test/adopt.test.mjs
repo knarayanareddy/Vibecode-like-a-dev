@@ -522,3 +522,17 @@ test('a schema in production source still implies product risk', (t) => {
   assert.equal(report.profile.risks.destructiveWrites, true);
   assert.equal(report.profile.risks.multiTenant, true);
 });
+
+test('test tooling alone is not evidence of tests: a publishable package with vitest but no test files stays below production', (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'vld-adopt-tooling-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  writeFileSync(path.join(root, 'package.json'), JSON.stringify({ name: 'tslib-x', version: '1.0.0', scripts: { test: 'vitest' }, devDependencies: { vitest: '^1.0.0' } }));
+  writeFileSync(path.join(root, 'index.ts'), 'export const a = 1;\n');
+  const report = adoptRepo(root);
+  assert.notEqual(report.profile.stage, 'production');
+  assert.doesNotMatch(JSON.stringify(report.profile.$adopted ?? {}), /tests present/);
+
+  mkdirSync(path.join(root, 'tests'));
+  writeFileSync(path.join(root, 'tests', 'a.test.ts'), 'import { a } from "../index"; test("a", () => expect(a).toBe(1));\n');
+  assert.equal(adoptRepo(root).profile.stage, 'production', 'with real test files the publishable package is production');
+});

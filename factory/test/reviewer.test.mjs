@@ -573,6 +573,38 @@ test('P3.5 escalation packets need an independent review and human sign-off', as
   }
 });
 
+test('scanDiffRisks shares ASSERTION_SIGNAL and ignores tautologies in comments or strings', () => {
+  const diff = [
+    'diff --git a/tests/a.test.js b/tests/a.test.js',
+    '--- a/tests/a.test.js',
+    '+++ b/tests/a.test.js',
+    '@@ -1,1 +1,4 @@',
+    '-assert.equal(run("a"), "b");',
+    '+// assert.ok(true)',
+    "+const msg = 'expect(true).toBe(true)';",
+    "+const prose = 'it should handle retries';",
+    '+const should = { mode: "fast" };'
+  ].join('\n');
+  const risk = scanDiffRisks(diff);
+  assert.equal(risk.skippedTests.length, 0);
+  assert.equal(risk.testWeakening.length, 1);
+  assert.equal(risk.testWeakening[0].removedAssertions, 1);
+  assert.equal(risk.testWeakening[0].addedAssertions, 0);
+
+  const cleanDiff = [
+    'diff --git a/tests/b.test.js b/tests/b.test.js',
+    '--- a/tests/b.test.js',
+    '+++ b/tests/b.test.js',
+    '@@ -0,0 +1,3 @@',
+    '+// assert.ok(true)',
+    "+const msg = 'expect(true).toBe(true)';",
+    '+assert.equal(run("a"), "b");'
+  ].join('\n');
+  const cleanRisk = scanDiffRisks(cleanDiff);
+  assert.equal(cleanRisk.testWeakening.length, 0);
+  assert.equal(cleanRisk.skippedTests.length, 0);
+});
+
 function fsRm(dir) {
   try {
     execFileSync('rm', ['-rf', dir]);

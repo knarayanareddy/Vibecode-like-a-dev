@@ -36,16 +36,30 @@ export function loadGateRegistry() {
   return cached;
 }
 
+/**
+ * A starter written for one language is noise (or a broken test) in another: a gate
+ * file entry may name the stacks it applies to. Returns the predicate for a profile.
+ */
+export function stackFilter(profile) {
+  const rawStack = profile?.constraints?.stack;
+  const stacks = new Set(
+    (rawStack && typeof rawStack === 'object' && !Array.isArray(rawStack) ? Object.values(rawStack) : [rawStack ?? 'undecided'])
+      .map((value) => String(value ?? 'undecided').toLowerCase())
+  );
+  return (file) => !Array.isArray(file.stacks) || file.stacks.some((stack) => stacks.has(stack));
+}
+
 /** The mechanism for one gate, or null when the registry has no entry for it. */
-export function gateMechanism(gateId) {
+export function gateMechanism(gateId, { profile = null } = {}) {
   const gate = loadGateRegistry().gates[gateId];
   if (!gate) return null;
+  const fits = profile ? stackFilter(profile) : () => true;
   return {
     id: gateId,
     check: gate.check,
     how: gate.how ?? '',
     mechanism: gate.mechanism ?? '',
-    files: (gate.files ?? []).map((file) => file.path),
+    files: (gate.files ?? []).filter(fits).map((file) => file.path),
     command: RUNNER_COMMAND
   };
 }
@@ -96,8 +110,9 @@ export function enforcementFiles(plan) {
   // asked to evaluate — including one whose requirement arrived from an overlay the
   // profile did not list. Shipping only the selected gate's template made the
   // runner able to check a document the packet never provided a starter for.
+  const fitsStack = stackFilter(plan.profile);
   for (const id of ids) {
-    for (const file of registry[id]?.files ?? []) {
+    for (const file of (registry[id]?.files ?? []).filter(fitsStack)) {
       const source = path.join(ROOT, 'factory', 'gates', file.template);
       if (existsSync(source)) files.set(file.path, readFileSync(source, 'utf8'));
     }
@@ -112,7 +127,7 @@ export function enforcementFiles(plan) {
   }
 
   if (ids.includes('G3-MUTATION')) files.set('enforcement/semantic-oracles.json', semanticOracleTemplate(plan));
-  files.set('enforcement/README.md', readme(plan, ids, rules, registry));
+  files.set('enforcement/README.md', readme(plan, ids, rules, registry, fitsStack));
   return files;
 }
 
@@ -125,12 +140,12 @@ function semanticOracleTemplate(plan) {
   }, null, 2)}\n`;
 }
 
-function readme(plan, ids, rules, registry) {
+function readme(plan, ids, rules, registry, fitsStack = () => true) {
   const rows = ids.map((id) => {
     const gate = (plan.gates ?? []).find((entry) => (typeof entry === 'string' ? entry : entry.id) === id);
     const statement = typeof gate === 'string' ? '' : gate?.statement ?? '';
     const mechanism = rules[id]?.mechanism || 'No mechanism registered. This is a defect in the compiler, not a gap in your project.';
-    const extra = (registry[id]?.files ?? []).map((file) => `\`${file.path}\``).join(', ');
+    const extra = (registry[id]?.files ?? []).filter(fitsStack).map((file) => `\`${file.path}\``).join(', ');
     return `| \`${id}\` | ${statement || '—'} | \`${RUNNER_COMMAND}\`${extra ? ` + ${extra}` : ''} | ${mechanism} |`;
   });
 

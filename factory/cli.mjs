@@ -38,10 +38,10 @@ import { adoptRepo, isRemoteRepo, writeAdoptedProfile } from './lib/adopt.mjs';
 import { artifactStatus, initArtifact, listArtifacts, validateArtifact, verifyArtifacts } from './lib/artifacts.mjs';
 import { agentStatus, installAgent, listAdapters } from './lib/agents.mjs';
 import { applyBundle, getBundle, listBundles } from './lib/bundles.mjs';
-import { CHANGE_TEMPLATE, applyChange, archiveChange, emitChange, planChange, verifyChange } from './lib/change.mjs';
+import { CHANGE_TEMPLATE, applyChange, archiveChange, emitChange, planChange, previousRequirementIds, verifyChange } from './lib/change.mjs';
 import { runPlannerAgent } from './agents/planner.mjs';
 import { runReviewerAgent } from './agents/reviewer.mjs';
-import { emitPacket } from './lib/emit/index.mjs';
+import { emitPacket, findProjectRoot, relativeInside } from './lib/emit/index.mjs';
 import { exportPacket } from './lib/exports.mjs';
 import { buildIndex, loadIndex, writeIndex } from './lib/indexer.mjs';
 import { enableModules, listModules, moduleStatus } from './lib/modules.mjs';
@@ -204,7 +204,7 @@ Usage
                                      rebase a mission onto an updated target commit and/or recompiled packet without dropping coverage
   vld sandbox probe|conformance [--backend <auto|oci|bwrap|linux-ns|darwin-seatbelt|node-permission>] [--json]
                                      inspect host sandbox backends or execute the 8 live confinement probes (ADR 0011)
-  vld build [--profile <file>] [--packet <dir>] [--mission <file>] [--mission-overrides <file>] [--adapter <sandboxed-cli|sandboxed-acp|sandboxed-agent|fake>] [--executable <path>] [--arg <value>] [--backend <id>] [--max-repairs <0-5>] [--gates] [--require-os] [--dry-run] [--project <dir>] [--model <provider:model>] [--cassette <dir>] [--cassette-mode <replay|record|auto|off>] [--test-cmd <json>] [--json]
+  vld build [--profile <file>] [--packet <dir>] [--mission <file>] [--mission-overrides <file>] [--adapter <sandboxed-cli|sandboxed-acp|sandboxed-agent|fake>] [--executable <path>] [--arg <value>] [--backend <id>] [--max-repairs <0-5>] [--no-gates] [--require-os] [--dry-run] [--project <dir>] [--model <provider:model>] [--cassette <dir>] [--cassette-mode <replay|record|auto|off>] [--test-cmd <json>] [--json]
                                      compile/verify spec, partition mission DAG, run sandboxed packages with bounded repair and emit build-report.json
   vld mcp                            run the MCP server over stdio
   vld index [--check]                rebuild primitives/index.json
@@ -272,7 +272,7 @@ const BOOLEAN_FLAGS = new Set([
   '--force', '--gates', '--interactive', '--json', '--require-assertions', '--require-os', '--reset',
   '--strict', '--advisory', '--offline', '--accept-suggested', '--require-report', '--static-only', '--mutation',
   '--attest', '--draft', '--to-profile-rules', '--lean', '--allow-merge', '--no-comment', '--record',
-  '--run', '--help', '-h'
+  '--run', '--help', '-h', '--no-gates'
 ]);
 function validateCliTokens() {
   const seen = new Set();
@@ -328,32 +328,17 @@ function validateTopLevelFlags() {
   for (const token of rest) if (token.startsWith('-') && !allowed.has(token)) fail(`option is not supported by vld ${command}: ${token}`);
 }
 
-/** Requirement ids already handed out by an existing packet, so they survive a catalog change. */
-function previousRequirementIds(packetDir) {
-  if (!packetDir || !existsSync(path.join(packetDir, 'spec.json'))) return {};
-  try {
-    const previous = JSON.parse(readFileSync(path.join(packetDir, 'spec.json'), 'utf8'));
-    const ids = Object.fromEntries((previous.requirements ?? []).map((requirement) => [requirement.key, requirement.id]));
-    const historyFile = path.join(packetDir, 'changes', 'history.json');
-    if (existsSync(historyFile)) {
-      const history = JSON.parse(readFileSync(historyFile, 'utf8'));
-      for (const entry of history.retiredRequirementIds ?? []) {
-        if (/^REQ-\d{3,}$/.test(String(entry?.id ?? ''))) ids[`__retired__${entry.id}`] = entry.id;
-      }
-    }
-    return ids;
-  } catch {
-    // Preserve the existing non-destructive behavior for a malformed predecessor;
-    // packet verification still reports it, while an absent history is harmless.
-    return {};
-  }
-}
-
 function loadPlanOrFail(profilePath, { previousIds = {} } = {}) {
   if (!profilePath) fail('Missing profile path. Run `vld init <dir>` to create one.');
   if (!existsSync(profilePath)) fail(`No such profile: ${profilePath}`);
 
-  const { profile, errors } = loadProfile(profilePath);
+  let loaded;
+  try {
+    loaded = loadProfile(profilePath);
+  } catch (error) {
+    fail(error.message);
+  }
+  const { profile, errors } = loaded;
   if (errors.length > 0) {
     console.error('\n✗ Profile is not valid:\n');
     for (const error of errors) console.error(`  - ${error}`);
@@ -576,16 +561,33 @@ async function runInit(dir) {
         template.risks[hit.flag] = /^y/i.test(ans);
         template.provenance[`risks.${hit.flag}`] = 'user';
       }
-      for (const flag of RISK_FLAGS) {
-        if (!template.provenance[`risks.${flag}`]) template.provenance[`risks.${flag}`] = 'user';
-      }
       const suggestedRegs = detected.regimes.map((r) => r.regime).join(',');
       const regAns = await ask(`Regulatory overlays comma-separated (${REGULATIONS.join(',')})`, suggestedRegs);
       const regs = regAns.split(',').map((r) => r.trim().toLowerCase()).filter((r) => REGULATIONS.includes(r));
       if (regs.length > 0) {
         template.risks.regulated = true;
         template.regulation = regs;
-        template.provenance.regulation = 'user';
+      }
+      // The regulation question was asked, so an empty answer is a decision too.
+      template.provenance.regulation = 'user';
+      template.provenance['risks.regulated'] = 'user';
+      // Provenance records what the person actually answered. A production profile
+      // must not reach the strict "defaulted production fields" check with flags
+      // nobody was asked about stamped as user decisions, so ask the rest here
+      // (appended last, so the earlier answer order is unchanged).
+      if (template.stage === 'production') {
+        const RISK_QUESTIONS = {
+          multiTenant: 'Do several customers or organisations share one deployment (multi-tenant)?',
+          destructiveWrites: 'Can it delete or irreversibly overwrite user data?',
+          publicFacing: 'Is it reachable from the public internet?',
+          integrations: 'Does it call third-party APIs or receive webhooks?'
+        };
+        for (const flag of RISK_FLAGS) {
+          if (template.provenance[`risks.${flag}`]) continue;
+          const ans = await ask(`${RISK_QUESTIONS[flag] ?? `Enable risks.${flag}?`} (y/n)`, 'n');
+          template.risks[flag] = /^y/i.test(ans);
+          template.provenance[`risks.${flag}`] = 'user';
+        }
       }
     } finally {
       if (rl) rl.close();
@@ -638,9 +640,12 @@ function runMigrateCommand() {
     } else {
       console.log(`\nvld migrate · target v${report.targetVersion}${report.dryRun ? ' (dry-run)' : ''}\n`);
       for (const action of report.actions) {
-        const icon = action.kind === 'up-to-date' ? '·' : '✓';
+        const icon = action.kind === 'up-to-date' ? '·' : action.kind === 'needs-answers' ? '!' : '✓';
         console.log(`  ${icon} ${action.target.padEnd(26)} ${action.kind}`);
         for (const c of action.changes) console.log(`      - ${c}`);
+        if (action.needsAnswer?.length) {
+          console.log(`      ! production profile: answer explicitly (set the value and provenance "user", or record a dated waiver): ${action.needsAnswer.join(', ')}`);
+        }
       }
       console.log(`\nDONE · ${report.changedCount} file(s) ${report.dryRun ? 'would be updated' : 'updated'}\n`);
     }
@@ -788,7 +793,7 @@ function enforceStrictCompilerGuards(plan) {
   const defaultedProd = defaultedProductionTierFields(plan.profile);
   if (defaultedProd.length > 0) {
     strictViolations.push(
-      `provenance: stage is "production" but tier-driving field(s) remain at default (${defaultedProd.join(', ')}) — declare them explicitly in profile.json, run \`vld migrate\`, or record dated waivers`
+      `provenance: stage is "production" but tier-driving field(s) remain at default (${defaultedProd.join(', ')}) — declare them explicitly in profile.json (\`vld migrate\` lists them) or record dated waivers`
     );
   }
 
@@ -987,6 +992,10 @@ function runCompile(profilePath) {
   const out = option('-o', option('--out', null));
   if (!out) fail('Missing output directory. Usage: vld compile <profile.json> -o <dir>');
   const plan = loadPlanOrFail(profilePath, { previousIds: previousRequirementIds(out) });
+  // Rule 1: record the profile relative to the packet's repository root, so the
+  // manifest does not change with the working directory or an absolute spelling.
+  const profileFromRoot = relativeInside(findProjectRoot(path.dirname(path.resolve(out))), profilePath);
+  if (profileFromRoot) plan.profileLabel = profileFromRoot;
   const adoptedWarn = enforceAdoptedIdea(plan);
   const injWarnings = injectionWarning(plan);
   const { extraWarnings, advisory } = enforceStrictCompilerGuards(plan);
@@ -1143,6 +1152,7 @@ async function runVerify(packetDir) {
   requirePositionals('vld verify <packet-dir> [--repo <path>] [--run] [--report <file>] [--require-report] [--mutation]', { min: 1 });
   if (!packetDir) fail('Missing packet directory. Usage: vld verify <packet-dir> [--repo <path>]');
   if (!existsSync(packetDir)) fail(`No such packet: ${packetDir}`);
+  if (!existsSync(path.join(packetDir, 'spec.json'))) fail(`Not a packet directory (no spec.json): ${packetDir}`);
 
   const resolvedPacket = path.resolve(packetDir);
   const runLive = hasFlag('--run');
@@ -1883,8 +1893,8 @@ function runWorkflowCommand() {
       return;
     }
     if (action === 'complete') {
-      if (!id || !stepId) fail('Usage: vld workflow complete <id> <step> --evidence <note> [--project <dir>]');
-      const completed = completeWorkflowStep({ id, stepId, projectDir: project, evidence: option('--evidence', null) });
+      if (!id || !stepId) fail('Usage: vld workflow complete <id> <step> --evidence <note> [--actor <who>] [--project <dir>] (approval steps require --actor)');
+      const completed = completeWorkflowStep({ id, stepId, projectDir: project, evidence: option('--evidence', null), actor: option('--actor', null) });
       const result = workflowStatus({ id, projectDir: project });
       if (hasFlag('--json')) console.log(JSON.stringify({ ...completed, steps: result.steps }, null, 2));
       else printWorkflow(result);
@@ -2591,7 +2601,18 @@ async function runBuildCommand() {
       fail(`--mission-overrides must be readable JSON: ${error.message}`);
     }
   }
+  // SIGINT/SIGTERM cancel the agent and every sandboxed step instead of orphaning a
+  // detached agent and a stuck work package; a second signal exits immediately.
+  const buildAbort = new AbortController();
+  const onBuildSignal = (name) => {
+    if (buildAbort.signal.aborted) process.exit(130);
+    console.error(`\nvld build: ${name} received, cancelling the running agent…`);
+    buildAbort.abort();
+  };
+  process.on('SIGINT', onBuildSignal);
+  process.on('SIGTERM', onBuildSignal);
   const report = await runBuild({
+    signal: buildAbort.signal,
     projectDir: project,
     profileFile: option('--profile', null),
     packetDir: option('--packet', 'specs'),
@@ -2603,7 +2624,9 @@ async function runBuildCommand() {
     sandboxBackend: option('--backend', 'auto'),
     requireOsSandbox: hasFlag('--require-os'),
     testCommand,
-    verifyGates: hasFlag('--gates'),
+    // The packet's enforcement gates are part of "verified": on by default, with an
+    // explicit, visible opt-out. `--gates` stays accepted for older scripts.
+    verifyGates: !hasFlag('--no-gates'),
     requireAssertions: hasFlag('--require-assertions') || true,
     maxRepairs,
     dryRun: hasFlag('--dry-run'),
@@ -2874,7 +2897,33 @@ function experimentalGate() {
   }
 }
 
+// `vld help <command>` and `vld <command> --help` print only that command's usage
+// lines (exit 0) instead of being rejected as an unsupported option.
+function commandUsage(name) {
+  const lines = USAGE.split('\n');
+  const out = [];
+  for (let i = 0; i < lines.length; i += 1) {
+    if (!lines[i].startsWith(`  vld ${name} `) && lines[i] !== `  vld ${name}`) continue;
+    out.push(lines[i]);
+    for (let j = i + 1; j < lines.length && /^ {20,}\S/.test(lines[j]); j += 1) out.push(lines[j]);
+  }
+  return out.length ? `Usage\n${out.join('\n')}\n` : null;
+}
+function helpGate() {
+  const target = command === 'help' ? rest[0] : (rest.includes('--help') || rest.includes('-h')) ? command : null;
+  if (!target || target.startsWith('-')) return;
+  const usage = commandUsage(target);
+  if (!usage) {
+    console.error(`Unknown command "${target}".\n`);
+    console.error(USAGE);
+    process.exit(2);
+  }
+  console.log(usage);
+  process.exit(0);
+}
+
 experimentalGate();
+helpGate();
 validateCliTokens();
 validateTopLevelFlags();
 
@@ -2974,6 +3023,7 @@ switch (command) {
     break;
   case '--version':
   case '-v':
+  case 'version':
     console.log(`vibecode-like-a-dev ${VERSION}`);
     break;
   case undefined:

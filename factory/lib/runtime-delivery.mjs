@@ -9,7 +9,8 @@ import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { DELIVERY_POLICY_V2_SCHEMA_VERSION, loadDeliveryPolicy } from './delivery-policy.mjs';
-import { digest, extensionError, ID_PATTERN } from './extension-utils.mjs';
+import { digest, ensureProjectDir, extensionError, ID_PATTERN } from './extension-utils.mjs';
+import { trustedWorktreeGitDir, worktreeGit } from './safe-git.mjs';
 import { readMission } from './missions.mjs';
 import {
   approveRuntimeCandidate,
@@ -132,11 +133,37 @@ export function submitRuntimeDeliveryCandidate({ missionFile, packageId, candida
     throw extensionError('v2 delivery policy requires an adapterRunId backed by a verified sandbox receipt', 'SANDBOX_RECEIPT_REQUIRED');
   }
   const workspace = runtimeWorkspaceAllocation({ missionFile, packageId, projectDir });
-  const tip = git(workspace.worktree, ['rev-parse', '--verify', 'HEAD^{commit}'], 'INVALID_CANDIDATE_SHA');
+  // The package worktree is agent-writable; host Git there must not follow its `.git`
+  // link into agent-authored config (core.fsmonitor etc.). See safe-git.mjs.
+  const trustedDir = (() => {
+    try {
+      return trustedWorktreeGitDir(ensureProjectDir(projectDir), workspace.worktree);
+    } catch (error) {
+      throw extensionError(`candidate workspace Git identity could not be verified: ${error.message}`, 'INVALID_CANDIDATE_SHA');
+    }
+  })();
+  const wtGit = (args, code) => {
+    try {
+      return worktreeGit(workspace.worktree, trustedDir, args);
+    } catch (error) {
+      if (error?.code === 'WORKTREE_GIT_TAMPERED') throw error;
+      throw extensionError('candidate Git identity could not be verified', code);
+    }
+  };
+  const wtGitSucceeds = (args) => {
+    try {
+      worktreeGit(workspace.worktree, trustedDir, args, { stdio: ['ignore', 'ignore', 'ignore'] });
+      return true;
+    } catch (error) {
+      if (error?.code === 'WORKTREE_GIT_TAMPERED') throw error;
+      return false;
+    }
+  };
+  const tip = wtGit(['rev-parse', '--verify', 'HEAD^{commit}'], 'INVALID_CANDIDATE_SHA');
   if (tip !== candidateSha) throw extensionError('candidate SHA must equal the current allocated workspace branch HEAD', 'CANDIDATE_NOT_BRANCH_HEAD');
-  if (git(workspace.worktree, ['status', '--porcelain'], 'CANDIDATE_WORKSPACE_DIRTY')) throw extensionError('candidate workspace must be clean before submission', 'CANDIDATE_WORKSPACE_DIRTY');
-  if (!gitSucceeds(workspace.worktree, ['merge-base', '--is-ancestor', workspace.baseCommit, candidateSha])) throw extensionError('candidate SHA is not descended from its frozen workspace base', 'CANDIDATE_BASE_MISMATCH');
-  if (!gitSucceeds(workspace.worktree, ['merge-base', '--is-ancestor', candidateSha, workspace.branch])) throw extensionError('candidate SHA is not reachable from the allocated package branch', 'CANDIDATE_BRANCH_MISMATCH');
+  if (wtGit(['status', '--porcelain'], 'CANDIDATE_WORKSPACE_DIRTY')) throw extensionError('candidate workspace must be clean before submission', 'CANDIDATE_WORKSPACE_DIRTY');
+  if (!wtGitSucceeds(['merge-base', '--is-ancestor', workspace.baseCommit, candidateSha])) throw extensionError('candidate SHA is not descended from its frozen workspace base', 'CANDIDATE_BASE_MISMATCH');
+  if (!wtGitSucceeds(['merge-base', '--is-ancestor', candidateSha, workspace.branch])) throw extensionError('candidate SHA is not reachable from the allocated package branch', 'CANDIDATE_BRANCH_MISMATCH');
   const loaded = readMission(missionFile, { projectDir });
   if (isV2) {
     if (policy.policy.verification.requireSandboxReceipt === true) {
@@ -154,7 +181,7 @@ export function submitRuntimeDeliveryCandidate({ missionFile, packageId, candida
     }
     if (policy.policy.verification.enforceResourceClaims !== false) {
       const missionPkg = loaded.mission.workPackages.find((p) => p.id === packageId);
-      const diffOut = git(workspace.worktree, ['diff', '--name-only', `${workspace.baseCommit}..${candidateSha}`], 'CANDIDATE_DIFF_FAILED');
+      const diffOut = wtGit(['diff', '--no-ext-diff', '--name-only', `${workspace.baseCommit}..${candidateSha}`], 'CANDIDATE_DIFF_FAILED');
       const changedFiles = diffOut.split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
       const claimCheck = checkResourceClaims(changedFiles, missionPkg?.resourceClaims?.paths ?? []);
       if (!claimCheck.ok) {
@@ -573,7 +600,8 @@ export function queueRuntimeDeliveryCandidate({ missionFile, packageId, candidat
   if (signoffRequired && latestReview) {
     const approvalEntry = (status.delivery ?? []).filter((entry) => entry.packageId === packageId && entry.approval?.candidateId === candidate.id).at(-1);
     const approvedAfterReview = Boolean(approvalEntry) && approvalEntry.sequence > latestReview.sequence;
-    const signedWithReview = Boolean(latestReview.review.humanSignoff);
+    // Own-property read: a polluted Object.prototype must never satisfy sign-off.
+    const signedWithReview = Object.hasOwn(latestReview.review, 'humanSignoff') && Boolean(latestReview.review.humanSignoff);
     if (!approvedAfterReview && !signedWithReview) {
       throw extensionError('this packet requires human sign-off recorded with or after the independent review', 'HUMAN_SIGNOFF_REQUIRED');
     }

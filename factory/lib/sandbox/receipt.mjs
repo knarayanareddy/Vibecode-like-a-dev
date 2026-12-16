@@ -9,15 +9,25 @@
  *   - policy digest and seccomp profile digest (when applicable)
  *   - pre- and post-execution workspace SHA-256 tree digests + exact changed path list
  *   - bounded timing, exit code, signal and output digest
- *   - `receiptDigest`: SHA-256 over the canonical receipt body
+ *   - `receiptDigest`: SHA-256 over the canonical receipt body (detects accidental edits)
+ *   - `receiptMac`: HMAC-SHA256 under the host-held key (factory/lib/host-key.mjs) over
+ *     the same canonical body, plus `macKeyId` naming the key. A workspace writer that
+ *     cannot read the host user's state directory cannot forge it; the same OS user can.
+ *
+ * Schema 2 receipts always carry a MAC. Schema 1 receipts (pre-MAC) are legacy and
+ * verify only with `requireMac: false`, reported as `legacyUnkeyed: true`.
  */
 
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, lstatSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, lstatSync, readdirSync, readFileSync, readlinkSync } from 'node:fs';
 import path from 'node:path';
-import { digest, extensionError } from '../extension-utils.mjs';
+import { digest, extensionError, stableJson } from '../extension-utils.mjs';
+import { hostKeyId, hostMac, loadHostKey, macEquals } from '../host-key.mjs';
 
-export const SANDBOX_RECEIPT_SCHEMA_VERSION = 1;
+export const SANDBOX_RECEIPT_SCHEMA_VERSION = 2;
+export const LEGACY_SANDBOX_RECEIPT_SCHEMA_VERSION = 1;
+const RECEIPT_MAC_DOMAIN = 'vld-sandbox-receipt-v2';
+const KEY_ID = /^[a-f0-9]{16}$/;
 
 export const CONFINEMENT_CLASSES = Object.freeze([
   'os-container',
@@ -34,7 +44,11 @@ export const SANDBOX_BACKEND_CLASS = Object.freeze({
   'node-permission': 'runtime-permission'
 });
 
-const IGNORED_ENTRIES = new Set(['.git', 'node_modules', '.vld-sandbox-tmp', '.vld-transcript.json', '.vld']);
+// Host-owned entries ignored at the workspace root only. Ignoring them at any depth
+// let an agent hide files under e.g. `src/node_modules/` or `src/.vld/` from every
+// receipt and resource claim. A root `.git` *file* (a linked worktree's gitdir link)
+// is hashed, so rewriting it is visible; a `.git` directory is skipped.
+const IGNORED_ROOT_ENTRIES = new Set(['node_modules', '.vld-sandbox-tmp', '.vld-transcript.json', '.vld']);
 const SHA256_HEX = /^[a-f0-9]{64}$/;
 
 function matchesGlob(relPath, glob) {
@@ -53,7 +67,7 @@ function matchesGlob(relPath, glob) {
 
 /**
  * Snapshot every non-ignored file inside a workspace directory as a sorted map
- * of `posixRelPath -> sha256Hex` (or `symlink:<mode>` without following links).
+ * of `posixRelPath -> sha256Hex` (or `symlink:<mode>:<sha256(target)>` without following links).
  */
 export function snapshotWorkspace(workspaceDir) {
   const root = path.resolve(workspaceDir);
@@ -65,12 +79,15 @@ export function snapshotWorkspace(workspaceDir) {
     try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
     entries.sort((a, b) => a.name.localeCompare(b.name));
     for (const entry of entries) {
-      if (IGNORED_ENTRIES.has(entry.name)) continue;
+      if (dir === root && IGNORED_ROOT_ENTRIES.has(entry.name)) continue;
       const full = path.join(dir, entry.name);
       const rel = path.relative(root, full).split(path.sep).join('/');
       const stats = lstatSync(full);
+      if (entry.name === '.git' && stats.isDirectory()) continue;
       if (stats.isSymbolicLink()) {
-        files.set(rel, `symlink:${stats.size}:${stats.mode}`);
+        let target = '';
+        try { target = readlinkSync(full); } catch {}
+        files.set(rel, `symlink:${stats.mode}:${createHash('sha256').update(target).digest('hex')}`);
       } else if (stats.isDirectory()) {
         walk(full);
       } else if (stats.isFile()) {
@@ -117,9 +134,11 @@ export function checkResourceClaims(changedPaths, allowedGlobs = []) {
 }
 
 function receiptBody(receipt) {
-  const { receiptDigest: _ignored, ...body } = receipt;
+  const { receiptDigest: _digest, receiptMac: _mac, ...body } = receipt;
   return body;
 }
+
+const receiptMacOf = (body, key) => hostMac(RECEIPT_MAC_DOMAIN, stableJson(body), key);
 
 function normalizeBrokerPolicy(brokerPolicy) {
   if (!brokerPolicy) return null;
@@ -144,7 +163,7 @@ function normalizeBrokerPolicy(brokerPolicy) {
   };
 }
 
-/** Construct a canonical, self-digested sandbox execution receipt. */
+/** Construct a canonical, self-digested and host-keyed sandbox execution receipt. */
 export function createSandboxReceipt({
   id = `sbx-${randomUUID()}`,
   backend,
@@ -169,6 +188,7 @@ export function createSandboxReceipt({
   const confinementClass = SANDBOX_BACKEND_CLASS[backend];
   if (!confinementClass) throw extensionError(`unknown sandbox backend "${backend}"`, 'INVALID_SANDBOX_RECEIPT');
   const normalizedBroker = normalizeBrokerPolicy(brokerPolicy);
+  const key = loadHostKey();
   const body = {
     schemaVersion: SANDBOX_RECEIPT_SCHEMA_VERSION,
     id: String(id),
@@ -190,14 +210,19 @@ export function createSandboxReceipt({
     finishedAt,
     durationMs: Math.max(0, Math.round(durationMs)),
     outputDigest,
-    outputBytes: Math.max(0, Math.round(outputBytes))
+    outputBytes: Math.max(0, Math.round(outputBytes)),
+    macKeyId: hostKeyId(key)
   };
-  return { ...body, receiptDigest: digest(body) };
+  return { ...body, receiptDigest: digest(body), receiptMac: receiptMacOf(body, key) };
 }
 
 /**
  * Verify a sandbox receipt's shape, digest integrity, confinement posture and
  * optional expected policy/workspace hashes. Fails closed on any mismatch.
+ *
+ * `requireMac` (default true) rejects a receipt without a host-key MAC. With
+ * `requireMac: false` a legacy schema-1 receipt verifies as `legacyUnkeyed: true`;
+ * a schema-2 receipt must always carry a valid MAC, so stripping it never helps.
  */
 export function verifySandboxReceipt(receipt, {
   requireWriteCapable = false,
@@ -208,14 +233,16 @@ export function verifySandboxReceipt(receipt, {
   expectedWorkspaceDigestBefore = null,
   expectedWorkspaceDigestAfter = null,
   allowedResourceGlobs = null,
-  allowedResourcePaths = null
+  allowedResourcePaths = null,
+  requireMac = true
 } = {}) {
   const errors = [];
   if (!receipt || typeof receipt !== 'object' || Array.isArray(receipt)) {
     return { ok: false, errors: ['sandbox receipt must be a JSON object'] };
   }
-  if (receipt.schemaVersion !== SANDBOX_RECEIPT_SCHEMA_VERSION) {
-    errors.push(`sandbox receipt schemaVersion must be ${SANDBOX_RECEIPT_SCHEMA_VERSION}`);
+  const legacy = receipt.schemaVersion === LEGACY_SANDBOX_RECEIPT_SCHEMA_VERSION;
+  if (receipt.schemaVersion !== SANDBOX_RECEIPT_SCHEMA_VERSION && !legacy) {
+    errors.push(`sandbox receipt schemaVersion must be ${SANDBOX_RECEIPT_SCHEMA_VERSION} (or legacy ${LEGACY_SANDBOX_RECEIPT_SCHEMA_VERSION})`);
   }
   if (!Object.hasOwn(SANDBOX_BACKEND_CLASS, receipt.backend)) {
     errors.push(`sandbox receipt backend "${receipt.backend}" is not recognized`);
@@ -288,13 +315,41 @@ export function verifySandboxReceipt(receipt, {
       errors.push(`sandbox modified undeclared path(s): ${claimCheck.violations.join(', ')}`);
     }
   }
+  let legacyUnkeyed = false;
   if (errors.length === 0) {
-    const recomputed = digest(receiptBody(receipt));
+    const body = receiptBody(receipt);
+    const recomputed = digest(body);
     if (recomputed !== receipt.receiptDigest) {
       errors.push('sandbox receipt digest mismatch (receipt was tampered with)');
     }
+    const hasMac = receipt.receiptMac !== undefined;
+    if (!hasMac && !legacy) {
+      errors.push('sandbox receipt is missing receiptMac (schema 2 receipts are always host-keyed)');
+    } else if (!hasMac) {
+      if (requireMac) errors.push('sandbox receipt is a legacy unkeyed (schema 1) receipt and a host-key MAC is required');
+      else legacyUnkeyed = true;
+    } else if (typeof receipt.receiptMac !== 'string' || !SHA256_HEX.test(receipt.receiptMac) || !KEY_ID.test(String(receipt.macKeyId ?? ''))) {
+      errors.push('sandbox receipt.receiptMac/macKeyId are malformed');
+    } else {
+      let key = null;
+      try {
+        key = loadHostKey({ create: false });
+      } catch (error) {
+        errors.push(`sandbox receipt MAC cannot be checked: ${error.message}`);
+      }
+      if (key === null && errors.length === 0) {
+        errors.push('sandbox receipt MAC cannot be checked: no host key exists on this host');
+      } else if (key) {
+        if (!macEquals(receiptMacOf(body, key), receipt.receiptMac)) {
+          errors.push(receipt.macKeyId === hostKeyId(key)
+            ? 'sandbox receipt MAC mismatch (receipt was forged or tampered with)'
+            : 'sandbox receipt MAC mismatch: it names a different host key (forged, or created on another host)');
+        }
+      }
+    }
   }
-  return { ok: errors.length === 0, errors };
+  const ok = errors.length === 0;
+  return ok && legacyUnkeyed ? { ok, errors, legacyUnkeyed: true } : { ok, errors };
 }
 
 /** Assert that a workspace mutation carries a valid, network-denied sandbox receipt. */

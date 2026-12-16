@@ -40,6 +40,41 @@ function collectNodeTestFiles(repoDir, rel = '', out = []) {
 }
 
 /**
+ * node:test reporter that emits TAP with a `location:` for every test, passing
+ * ones included. Node 22's built-in TAP and JUnit reporters only locate
+ * failures, so a passing test could be matched by name alone, and a same-named
+ * test in another file could prove a dead anchored test.
+ */
+const NODE_LOCATION_REPORTER = `export default async function* vldTapWithLocations(source) {
+  yield 'TAP version 13\\n';
+  const counters = [];
+  for await (const event of source) {
+    if (event.type !== 'test:pass' && event.type !== 'test:fail') continue;
+    const d = event.data ?? {};
+    const nesting = d.nesting ?? 0;
+    counters.length = nesting + 1;
+    counters[nesting] = (counters[nesting] ?? 0) + 1;
+    const pad = '    '.repeat(nesting);
+    const name = String(d.name ?? '').replace(/[\\r\\n]+/g, ' ');
+    const directive = d.skip !== undefined && d.skip !== false ? ' # SKIP' : d.todo !== undefined && d.todo !== false ? ' # TODO' : '';
+    yield pad + (event.type === 'test:pass' ? 'ok ' : 'not ok ') + counters[nesting] + ' - ' + name + directive + '\\n';
+    yield pad + '  ---\\n';
+    if (d.file) yield pad + '  location: ' + JSON.stringify(d.file + ':' + (d.line ?? 1) + ':' + (d.column ?? 1)) + '\\n';
+    yield pad + '  type: ' + JSON.stringify(d.details?.type ?? 'test') + '\\n';
+    if (event.type === 'test:fail') yield pad + '  error: ' + JSON.stringify(String(d.details?.error?.message ?? 'failed').split('\\n')[0]) + '\\n';
+    yield pad + '  ...\\n';
+  }
+}
+`;
+
+function nodeReporterArg(reportTempDir) {
+  if (!reportTempDir) return '--test-reporter=tap';
+  const file = path.join(reportTempDir, 'vld-node-reporter.mjs');
+  writeFileSync(file, NODE_LOCATION_REPORTER, 'utf8');
+  return `--test-reporter=${file}`;
+}
+
+/**
  * Detect the structured test execution command for a repository.
  */
 export function detectTestCommand(repoDir, { reportTempDir = null, explicitCommand = null } = {}) {
@@ -96,7 +131,7 @@ export function detectTestCommand(repoDir, { reportTempDir = null, explicitComma
       return {
         stack: 'javascript',
         framework: 'node-test',
-        command: [process.execPath, '--test', '--test-concurrency=1', '--test-reporter=tap', ...nodeTestFiles],
+        command: [process.execPath, '--test', '--test-concurrency=1', nodeReporterArg(reportTempDir), ...nodeTestFiles],
         format: 'tap',
         reportFile: null
       };
@@ -109,7 +144,7 @@ export function detectTestCommand(repoDir, { reportTempDir = null, explicitComma
     return {
       stack: 'javascript',
       framework: 'node-test',
-      command: [process.execPath, '--test', '--test-concurrency=1', '--test-reporter=tap', ...bareNodeTests],
+      command: [process.execPath, '--test', '--test-concurrency=1', nodeReporterArg(reportTempDir), ...bareNodeTests],
       format: 'tap',
       reportFile: null
     };

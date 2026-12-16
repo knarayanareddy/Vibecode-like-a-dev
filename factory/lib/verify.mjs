@@ -19,6 +19,16 @@ import { earsError } from './ears.mjs';
 import { loadIndex } from './indexer.mjs';
 import { loadPolicy } from './planner.mjs';
 import { matchAnchorExecution, parseTestReport } from './test-report.mjs';
+import {
+  declaredTestNames,
+  EMPTY_BODY,
+  hasAssertionSignal,
+  hasEnclosingSkippedSuite,
+  hasSkipSignal,
+  stripCommentsAndStrings,
+  testHeaderAndBody,
+  vacuousAssertions
+} from './test-signals.mjs';
 
 /** Roadmap P2.5: honest verification verdict hierarchy (never calls anchors "verified"). */
 export const VERIFICATION_VERDICTS = Object.freeze([
@@ -35,6 +45,7 @@ const IGNORED_DIRS = new Set([
   '.next', '.nuxt', '.venv', 'venv', '__pycache__', 'target', '.turbo'
 ]);
 
+const LEAN_REQUIRED_DOCS = Object.freeze(['AGENTS.md', 'spec.json', 'spec-check.mjs']);
 const SOURCE_FILE = /\.(ts|tsx|js|jsx|mjs|cjs|py|go|rb|java|kt|cs|php|rs|sh|feature|exs)$/;
 const TEST_FILE = /(^|\/)(tests?|__tests__|specs?)\//;
 const TEST_NAME = /\.(test|spec)\.[a-z]+$|(^|\/)test_[^/]+\.py$|_test\.(py|go|rb|rs|exs)$|_spec\.rb$|Tests?\.(java|kt|cs|php)$/;
@@ -42,11 +53,8 @@ const ANCHOR_LINE = /@req\s+(REQ-(?:\d{3,}|C\d{2,}))/g;
 const REQUIREMENT_ID = /^REQ-(?:\d{3,}|C\d{2,})$/;
 const SUPPRESSED = /@req-ignore/i;
 const CLARIFY_MARKER = /\[(?:CLARIFY|NEEDS CLARIFICATION)(?::[^\]]*)?\]/i;
-// Keep this deliberately lexical and mirror it in the dependency-free checker
-// emitted into packets. It detects a hollow anchored test; it does not claim a
-// mutation score or semantic proof.
-const ASSERTION_SIGNAL =
-  /^[ \t]*assert\s+\S|\b(?:assert\s*!?\s*\(|assert_[a-z0-9_]+\s*!?\s*\(|assert\.[A-Za-z_]\w*\s*\(|assert[A-Z]\w*\s*\(|Assert\.[A-Z]\w*\s*\(|refute(?:_\w+)?\b|expect\s*\(|should\b|require\.[A-Z]\w*\s*\(|t\.(?:Fatal|Fatalf|Error|Errorf|Fail|FailNow)\b|pytest\.raises|raises\s*\(|rejects\b|throws\b)|!==|===|!=|==|<=|>=/m;
+// The lexical assertion, skip and vacuity signals live in ./test-signals.mjs and
+// are mirrored inline in the dependency-free checker emitted into packets.
 
 const JS_TEST_INFRA =
   /^(?:node:(?:test|assert)(?:\/|$)|(?:@jest\/globals|vitest|jest|mocha|chai|ava|tap|uvu|sinon|@testing-library\/[\w-]+|@playwright\/test|playwright|supertest|fast-check)(?:\/|$))/;
@@ -194,7 +202,7 @@ function inspectAnchorScope(source, anchorIndex, filePath = '') {
       message: scoped.message
     };
   }
-  const regexHasAssertion = ASSERTION_SIGNAL.test(scoped.body);
+  const regexHasAssertion = hasAssertionSignal(scoped.body, filePath);
   const language = detectTestLanguage(filePath);
   const ast = analyzeScopedAssertion({
     language,
@@ -272,6 +280,9 @@ export function scanAnchors(repoDir, { exclude = [] } = {}) {
   const stray = [];
   let scanned = 0;
   let suppressed = 0;
+  // Test name -> test files declaring it, so a report entry without a file
+  // location cannot prove an anchored test that shares its name.
+  const testNameFiles = new Map();
   const exclusionPatterns = exclude.map(globToRegExp);
 
   for (const file of walk(repoDir, repoDir)) {
@@ -281,13 +292,23 @@ export function scanAnchors(repoDir, { exclude = [] } = {}) {
     } catch {
       continue;
     }
+    const relative = rel(repoDir, file);
+    const isTest = TEST_FILE.test(relative) || TEST_NAME.test(relative);
+    if (isTest) {
+      for (const name of declaredTestNames(source)) {
+        if (!testNameFiles.has(name)) testNameFiles.set(name, new Set());
+        testNameFiles.get(name).add(relative);
+      }
+    }
     if (!source.includes('@req')) continue;
     scanned += 1;
 
-    const relative = rel(repoDir, file);
-    if (exclusionPatterns.some((pattern) => pattern.test(relative))) continue;
+    // Excluded paths are suppression too, so their anchors count as ignored (rule 12).
+    if (exclusionPatterns.some((pattern) => pattern.test(relative))) {
+      suppressed += [...source.matchAll(ANCHOR_LINE)].length;
+      continue;
+    }
 
-    const isTest = TEST_FILE.test(relative) || TEST_NAME.test(relative);
     const fileIds = [];
     // Requirements whose own anchored test carries no assertion (BLKR-04), a
     // tautological/swallowed/uncoupled assertion (P2.2), or no following test
@@ -295,6 +316,9 @@ export function scanAnchors(repoDir, { exclude = [] } = {}) {
     const unproven = new Set();
     const tautological = new Map();
     const misplaced = new Set();
+    const skipped = new Set();
+    const vacuousByReason = new Map();
+    const emptyBodies = new Set();
     const sourceLines = source.split('\n');
     for (const [lineIndex, line] of sourceLines.entries()) {
       const matches = [...line.matchAll(ANCHOR_LINE)];
@@ -320,9 +344,27 @@ export function scanAnchors(repoDir, { exclude = [] } = {}) {
           endLine = scope.endLine;
           astValid = scope.astValid;
           scopedBody = scope.body;
-          if (scope.status === 'misplaced') misplaced.add(id);
-          else if (scope.tautologyReason) tautological.set(id, scope.tautologyReason);
-          else if (!scope.hasAssertion) unproven.add(id);
+          if (scope.status === 'misplaced') {
+            misplaced.add(id);
+          } else {
+            if (scope.tautologyReason) tautological.set(id, scope.tautologyReason);
+            else if (!scope.hasAssertion) unproven.add(id);
+            const scopedWithHeaders =
+              typeof startLine === 'number' && typeof endLine === 'number'
+                ? testHeaderAndBody(sourceLines, startLine, endLine)
+                : scopedBody;
+            if (hasSkipSignal(scopedWithHeaders, file) || (typeof startLine === 'number' && hasEnclosingSkippedSuite(sourceLines, startLine, file))) {
+              skipped.add(id);
+            }
+            const vac = vacuousAssertions(scopedBody, file, { fullSource: source });
+            if (vac.length > 0) {
+              if (!vacuousByReason.has(vac[0])) vacuousByReason.set(vac[0], []);
+              vacuousByReason.get(vac[0]).push(id);
+            }
+            if (EMPTY_BODY.test(stripCommentsAndStrings(scopedBody, file))) {
+              emptyBodies.add(id);
+            }
+          }
         }
         if (!anchors.has(id)) anchors.set(id, []);
         anchors.get(id).push({
@@ -363,9 +405,33 @@ export function scanAnchors(repoDir, { exclude = [] } = {}) {
           });
         }
       }
-      // File-level first, then per requirement, and report missing product imports
-      // distinctly so `vld verify` agrees with `spec-check.mjs`.
-      if (!ASSERTION_SIGNAL.test(source) && misplaced.size === 0 && tautological.size === 0) {
+      // Scoped per anchored test so an unrelated skipped/vacuous/empty sibling
+      // test never blames requirements backed by clean tests.
+      if (skipped.size > 0) {
+        hollow.push({
+          file: relative,
+          ids: [...skipped],
+          reason: 'a skipped, todo or disabled test carries the anchor',
+          kind: 'skipped-test'
+        });
+      }
+      for (const [call, vIds] of vacuousByReason.entries()) {
+        hollow.push({
+          file: relative,
+          ids: [...new Set(vIds)],
+          reason: `the assertion \`${call}\` cannot fail`,
+          kind: 'vacuous-assertion'
+        });
+      }
+      if (emptyBodies.size > 0) {
+        hollow.push({
+          file: relative,
+          ids: [...emptyBodies],
+          reason: 'a test body is empty',
+          kind: 'empty-body'
+        });
+      }
+      if (!hasAssertionSignal(source, file) && misplaced.size === 0 && tautological.size === 0) {
         hollow.push({ file: relative, ids, reason: 'no assertion in the anchored test', kind: 'no-assertion' });
       } else if (unproven.size > 0) {
         hollow.push({ file: relative, ids: [...unproven].filter((id) => fileIds.includes(id)), reason: 'no assertion in the anchored test', kind: 'no-assertion' });
@@ -374,7 +440,8 @@ export function scanAnchors(repoDir, { exclude = [] } = {}) {
     }
   }
 
-  return { anchors, hollow, stray, scanned, suppressed };
+  const ambiguousNames = new Set([...testNameFiles].filter(([, files]) => files.size > 1).map(([name]) => name));
+  return { anchors, hollow, stray, scanned, suppressed, ambiguousNames };
 }
 
 export function verifyPacket(
@@ -397,20 +464,23 @@ export function verifyPacket(
 
   const manifestPath = path.join(packetDir, 'spec.json');
   if (!existsSync(manifestPath)) {
-    return { ok: false, errors: [`${packetDir} has no spec.json`], warnings, passes, info, stats: null };
+    return { ok: false, errors: [`${packetDir} has no spec.json`], warnings, passes, info, stats: null, verdict: 'failed' };
   }
 
   let spec;
   try {
     spec = JSON.parse(readFileSync(manifestPath, 'utf8'));
   } catch (error) {
-    return { ok: false, errors: [`spec.json is not valid JSON: ${error.message}`], warnings, passes, info, stats: null };
+    return { ok: false, errors: [`spec.json is not valid JSON: ${error.message}`], warnings, passes, info, stats: null, verdict: 'failed' };
   }
 
   if (spec.schemaVersion !== 1) errors.push(`spec.json schemaVersion is ${spec.schemaVersion}; expected 1`);
 
-  const packetType = spec.rigor?.packet ?? 'full';
-  const required = policy.requiredDocs[packetType] ?? policy.requiredDocs.full;
+  // A lean packet (`packetType: "lean"`) ships the entry point, the manifest and
+  // the checkers only; its gates carry no per-gate mechanism and its overlays are ids.
+  const lean = spec.packetType === 'lean';
+  const packetType = lean ? 'lean' : (spec.rigor?.packet ?? 'full');
+  const required = lean ? LEAN_REQUIRED_DOCS : (policy.requiredDocs[packetType] ?? policy.requiredDocs.full);
 
   // 1. documents
   for (const doc of required) {
@@ -542,7 +612,17 @@ export function verifyPacket(
   // which has lost a rule is an error, because the missing rule is silent at run time.
   const declared = (spec.gates ?? []).filter((gate) => gate.enforcement);
   const runner = spec.gates?.[0]?.enforcement?.runner ?? 'enforcement/gates.mjs';
-  if (declared.length === 0) {
+  if (lean) {
+    const runnerPath = path.join(packetDir, runner);
+    if (!existsSync(runnerPath)) {
+      errors.push(`lean packet does not contain ${runner}`);
+    } else {
+      const source = readFileSync(runnerPath, 'utf8');
+      const missing = (spec.gates ?? []).filter((gate) => !source.includes(`"${gate.id}"`)).map((gate) => gate.id);
+      if (missing.length > 0) errors.push(`${runner} has no rule for ${missing.join(', ')}`);
+      else passes.push(`${runner} carries a rule for every one of ${(spec.gates ?? []).length} gates (lean packet)`);
+    }
+  } else if (declared.length === 0) {
     warnings.push(`no gate has an executable mechanism; recompile with the current generator to get ${runner}`);
   } else {
     const runnerPath = path.join(packetDir, runner);
@@ -648,13 +728,14 @@ export function verifyPacket(
   }
 
   // 4b. overlay provenance
-  const overlays = Array.isArray(spec.overlays) ? spec.overlays : [];
+  // Lean manifests record overlays as bare ids; normalise so both shapes verify.
+  const overlays = (Array.isArray(spec.overlays) ? spec.overlays : []).map((overlay) => (typeof overlay === 'string' ? { id: overlay, lean: true } : overlay));
   if (overlays.length > 0) {
     const overlayIds = new Set(overlays.map((overlay) => overlay.id));
     const gateIds = new Set((spec.gates ?? []).map((gate) => gate.id));
     let claimed = 0;
     for (const overlay of overlays) {
-      if (!['org', 'domain', 'team'].includes(overlay.layer)) {
+      if (!overlay.lean && !['org', 'domain', 'team'].includes(overlay.layer)) {
         errors.push(`overlay "${overlay.id}" has layer "${overlay.layer}"; expected org, domain or team`);
       }
       for (const gate of overlay.adds?.gates ?? []) {
@@ -734,7 +815,7 @@ export function verifyPacket(
   let anchorStats = null;
   const requirementVerdicts = [];
   if (repo) {
-    const { anchors, hollow, scanned, suppressed } = scanAnchors(repo, { exclude: spec.anchors?.exclude ?? [] });
+    const { anchors, hollow, scanned, suppressed, ambiguousNames } = scanAnchors(repo, { exclude: spec.anchors?.exclude ?? [] });
     anchorStats = { scanned, anchored: anchors.size, suppressed };
     if (suppressed > 0) info.push(`${suppressed} anchor(s) ignored by @req-ignore or anchors.exclude`);
     // BLK-2 + P2.2: a hollow or tautological test that backs a requirement marked
@@ -756,6 +837,8 @@ export function verifyPacket(
       const claimed = entry.kind !== 'no-import' && ids.some((id) => doneIds.has(id));
       const enforceSemantics =
         entry.kind === 'misplaced-anchor' ||
+        entry.kind === 'skipped-test' ||
+        entry.kind === 'vacuous-assertion' ||
         requireAssertions ||
         requireReport ||
         claimed;
@@ -795,7 +878,7 @@ export function verifyPacket(
         if (hasValidAst) staticAssertedCount += 1;
 
         if (parsedReport) {
-          const execOutcomes = inTests.map((h) => ({ hit: h, ...matchAnchorExecution(h, parsedReport) }));
+          const execOutcomes = inTests.map((h) => ({ hit: h, ...matchAnchorExecution(h, parsedReport, { ambiguousNames }) }));
           const anyFailed = execOutcomes.find((o) => o.status === 'failed');
           const anyPassed = execOutcomes.find((o) => o.status === 'passed');
           const anySkipped = execOutcomes.find((o) => o.status === 'skipped');
@@ -823,7 +906,10 @@ export function verifyPacket(
             const vStatus = mutationReport?.ok && hasValidAst ? 'mutation-verified' : 'executed-passed';
             requirementVerdicts.push({ id: requirement.id, verify: 'automated', status: vStatus, file: anyPassed.hit.file, testName: anyPassed.hit.testName });
           } else {
-            const unrunMsg = `${requirement.id} is anchored in ${inTests[0].file}:${inTests[0].line} but did not run in the supplied test report`;
+            const ambiguous = execOutcomes.find((o) => o.ambiguous);
+            const unrunMsg = ambiguous
+              ? `${requirement.id} is anchored in ${ambiguous.hit.file}:${ambiguous.hit.line}, but the report names "${ambiguous.hit.testName}" without a file and that name is declared in more than one test file, so the run does not prove this test`
+              : `${requirement.id} is anchored in ${inTests[0].file}:${inTests[0].line} but did not run in the supplied test report`;
             if (requireReport) errors.push(unrunMsg);
             else warnings.push(unrunMsg);
             requirementVerdicts.push({

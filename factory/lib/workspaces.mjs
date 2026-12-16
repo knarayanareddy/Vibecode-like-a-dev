@@ -21,6 +21,7 @@ import {
   vldDir,
   writeJsonAtomic
 } from './extension-utils.mjs';
+import { trustedWorktreeGitDir, worktreeGit } from './safe-git.mjs';
 import { missionStatus, readMission } from './missions.mjs';
 
 const STATE_VERSION = 1;
@@ -906,7 +907,8 @@ export function removeWorkspace({ missionFile, packageId, projectDir = '.', disc
     if (allocation.status !== 'allocated') throw extensionError(`work package "${packageId}" has a pending removal; run vld workspace recover`, 'WORKSPACE_RECOVERY_REQUIRED');
     const health = healthForAllocation(allocation, listWorktrees(repo), workspaceRoot(repo), repo.commonDir);
     if (health.state !== 'healthy') throw extensionError(`workspace is ${health.state}: ${health.detail}; run vld workspace recover`, 'WORKSPACE_RECOVERY_REQUIRED');
-    const dirty = git(allocation.worktree, ['status', '--porcelain']);
+    // The worktree is agent-writable: never let its `.git` link choose host config.
+    const dirty = worktreeGit(allocation.worktree, trustedWorktreeGitDir(repo.project, allocation.worktree), ['status', '--porcelain']);
     const tip = branchCommit(repo, allocation.branch);
     if (discard) {
       if (acknowledge !== allocation.id) throw extensionError(`discard requires --acknowledge ${allocation.id}`, 'WORKSPACE_ACKNOWLEDGEMENT_REQUIRED');

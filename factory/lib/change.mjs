@@ -20,7 +20,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { ARTIFACTS, validateArtifact } from './artifacts.mjs';
 import { earsError } from './ears.mjs';
-import { emitPacket } from './emit/index.mjs';
+import { emitPacket, findProjectRoot } from './emit/index.mjs';
 import { stackContract } from './emit/derive.mjs';
 import { buildIndex, loadIndex } from './indexer.mjs';
 import { buildPlan } from './planner.mjs';
@@ -1066,23 +1066,40 @@ export async function archiveChange({ packetDir, changeDir, profilePath = null, 
  * archive path and the `vld compile` path cannot drift: same planner, same emitter,
  * same id carry-over.
  */
+/**
+ * Requirement ids a predecessor packet already handed out (rule 16), shared by
+ * `vld compile` and the archive recompile so the two paths cannot drift: current
+ * ids by key, ids retired in spec.json (a returning key regains its own id), and
+ * ids retired by `change archive` history (reserved under synthetic keys).
+ */
+export function previousRequirementIds(packetDir) {
+  if (!packetDir || !existsSync(path.join(packetDir, 'spec.json'))) return {};
+  try {
+    const previous = readJson(path.join(packetDir, 'spec.json'));
+    const ids = Object.fromEntries((previous.requirements ?? []).map((requirement) => [requirement.key, requirement.id]));
+    for (const entry of Array.isArray(previous.retiredRequirementIds) ? previous.retiredRequirementIds : []) {
+      const id = String(entry?.id ?? '');
+      if (!/^REQ-(?:C\d{2,}|\d{3,})$/.test(id)) continue;
+      const key = typeof entry?.key === 'string' && entry.key && !(entry.key in ids) ? entry.key : `__retired__${id}`;
+      ids[key] = id;
+    }
+    const historyFile = path.join(packetDir, 'changes', 'history.json');
+    if (existsSync(historyFile)) {
+      for (const entry of readJson(historyFile).retiredRequirementIds ?? []) {
+        if (/^REQ-(?:C\d{2,}|\d{3,})$/.test(String(entry?.id ?? ''))) ids[`__retired__${entry.id}`] = entry.id;
+      }
+    }
+    return ids;
+  } catch {
+    // A malformed predecessor is reported by packet verification; an absent
+    // history is harmless.
+    return {};
+  }
+}
+
 export function recompilePacket(profileFile, packetDir, { force = true } = {}) {
   const profile = normalizeProfile(readJson(profileFile));
-  const previousIds = existsSync(path.join(packetDir, 'spec.json'))
-    ? Object.fromEntries(
-        (readJson(path.join(packetDir, 'spec.json')).requirements ?? []).map((requirement) => [requirement.key, requirement.id])
-      )
-    : {};
-  // Retired IDs have no active key in spec.json, but they remain unavailable. Use
-  // synthetic keys so the planner's existing `used` set reserves them without ever
-  // binding a newly reintroduced requirement to an obsolete anchor identity.
-  const historyPath = path.join(packetDir, 'changes', 'history.json');
-  if (existsSync(historyPath)) {
-    const retired = readJson(historyPath).retiredRequirementIds ?? [];
-    for (const entry of retired) {
-      if (typeof entry?.id === 'string') previousIds[`__retired__${entry.id}`] = entry.id;
-    }
-  }
+  const previousIds = previousRequirementIds(packetDir);
   const plan = buildPlan(profile, {
     index: buildIndex(),
     previousIds,
@@ -1121,7 +1138,13 @@ function resolveProfileFile({ profilePath, spec, packetDir }) {
 
   const candidates = declared.startsWith('/') || /^[A-Za-z]:\\/.test(declared)
     ? [path.resolve(declared)]
-    : [path.resolve(declared), path.resolve(packetDir, '..', declared), path.resolve(packetDir, declared)];
+    : [
+        // Compiles inside a repository record the profile relative to its root.
+        ...(findProjectRoot(packetDir) ? [path.resolve(findProjectRoot(packetDir), declared)] : []),
+        path.resolve(declared),
+        path.resolve(packetDir, '..', declared),
+        path.resolve(packetDir, declared)
+      ];
 
   const expected = spec.project?.name ?? null;
   let wrongName = null;

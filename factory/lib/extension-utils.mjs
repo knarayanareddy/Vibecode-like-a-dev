@@ -133,6 +133,38 @@ export function safeManagedFile(root, relative, label = 'managed file') {
   return lexicalCandidate;
 }
 
+export const PROFILE_FILE_NAMES = Object.freeze(['profile.json', 'profile.draft.json']);
+
+/**
+ * Resolve a caller-named profile file for the long-running MCP and Runtime
+ * surfaces. Only a relative `profile.json` / `profile.draft.json` below `root`,
+ * outside `.vld/` and reached without symlinks, qualifies: those surfaces must
+ * never become a read or write primitive for an arbitrary JSON file.
+ */
+export function safeProfileFile(root, relative, label = 'profile file') {
+  if (typeof relative !== 'string' || !relative || relative.length > 400 || path.isAbsolute(relative) || /[\r\n\0]/.test(relative)) {
+    throw extensionError(`${label} must be a relative path inside the project`, 'UNSAFE_PROFILE_PATH');
+  }
+  const parts = relative.split(/[\\/]+/).filter(Boolean);
+  if (parts.includes('..')) throw extensionError(`${label} must be a relative path inside the project`, 'UNSAFE_PROFILE_PATH');
+  if (parts.includes('.vld')) throw extensionError(`${label} must not point into .vld/ runtime state`, 'UNSAFE_PROFILE_PATH');
+  if (!PROFILE_FILE_NAMES.includes(parts.at(-1))) {
+    throw extensionError(`${label} must be named ${PROFILE_FILE_NAMES.join(' or ')}`, 'UNSAFE_PROFILE_PATH');
+  }
+  const target = safeManagedFile(root, relative, label);
+  if (!existsSync(target)) throw extensionError(`${label} not found: ${relative}`, 'PROFILE_NOT_FOUND');
+  return target;
+}
+
+/** Read a profile file without echoing its bytes in a parse error. */
+export function readProfileJson(file, label = 'profile file') {
+  try {
+    return JSON.parse(readFileSync(file, 'utf8'));
+  } catch {
+    throw extensionError(`${label} is not valid JSON`, 'INVALID_PROFILE_JSON');
+  }
+}
+
 /** Create a managed directory one component at a time without traversing links. */
 export function ensureSafeManagedDirectory(root, relative, label = 'managed directory') {
   const lexicalRoot = path.resolve(root);

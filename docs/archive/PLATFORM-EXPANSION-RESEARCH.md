@@ -392,7 +392,7 @@ That slice proves the product can complete a change end-to-end. It also establis
 
 Primary sources inspected on 31 October 2026:
 
-- [VLD README](../README.md) and current `factory/lib/workflows.mjs`, `factory/lib/agents.mjs`, `factory/lib/stores.mjs`, `factory/lib/exports.mjs`, `factory/lib/mcp.mjs` — existing Core and platform boundaries.
+- [VLD README](../../README.md) and current `factory/lib/workflows.mjs`, `factory/lib/agents.mjs`, `factory/lib/stores.mjs`, `factory/lib/exports.mjs`, `factory/lib/mcp.mjs` — existing Core and platform boundaries.
 - [Spec Kitty multi-agent orchestration](https://github.com/spec-kitty/spec-kitty/blob/main/docs/architecture/multi-agent-orchestration.md) and [Git worktrees architecture](https://github.com/spec-kitty/spec-kitty/blob/main/docs/architecture/git-worktrees.md) — host/provider split, lane states, worktree isolation and cross-mission caveat.
 - [OpenHands Agent Canvas](https://github.com/OpenHands/OpenHands) — self-hosted control center, multiple backends, automations and sandbox/shared-workspace warnings.
 - [OpenCode](https://github.com/anomalyco/opencode) — build/plan agent distinction and interactive permissions.

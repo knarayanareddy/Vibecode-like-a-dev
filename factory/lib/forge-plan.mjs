@@ -18,6 +18,21 @@ function safeBody(value) { return typeof value === 'string' && value.length <= 1
 function safeRepository(value) { if (!REPOSITORY.test(String(value ?? ''))) throw extensionError('GitHub repository must be owner/name', 'INVALID_GITHUB_REPOSITORY'); return value; }
 function safeRef(value, label) { if (!REF.test(String(value ?? ''))) throw extensionError(`GitHub ${label} ref is invalid`, 'INVALID_GITHUB_REF'); return value; }
 function safeSha(value, label) { if (!SHA.test(String(value ?? ''))) throw extensionError(`GitHub ${label} SHA must be a full commit SHA`, 'INVALID_GITHUB_SHA'); return value; }
+const APP_SLUG = /^[a-z0-9][a-z0-9-]{0,99}$/;
+const PINNED_CHECK_KEYS = new Set(['name', 'appId', 'appSlug']);
+
+/** A required check is a plain name, or `{ name, appId?, appSlug? }` pinned to the GitHub App that must report it. */
+export function requiredCheckName(check) { return typeof check === 'string' ? check : check?.name; }
+function validRequiredCheck(check) {
+  if (typeof check === 'string') return safeLine(check, 120);
+  if (!object(check) || Object.keys(check).some((key) => !PINNED_CHECK_KEYS.has(key)) || !safeLine(check.name, 120)) return false;
+  if (check.appId === undefined && check.appSlug === undefined) return false;
+  if (check.appId !== undefined && (!Number.isSafeInteger(check.appId) || check.appId < 1)) return false;
+  return check.appSlug === undefined || APP_SLUG.test(String(check.appSlug));
+}
+function validRequiredChecks(checks) {
+  return Array.isArray(checks) && checks.length <= 30 && checks.every(validRequiredCheck) && new Set(checks.map(requiredCheckName)).size === checks.length;
+}
 function safeNumber(value) { if (!Number.isSafeInteger(value) || value < 1) throw extensionError('GitHub pull request number is invalid', 'INVALID_GITHUB_PULL_REQUEST'); return value; }
 
 /** Validate an immutable, provider-safe GitHub pull-request plan. */
@@ -31,7 +46,7 @@ export function assertGitHubPullRequestPlan(plan) {
   for (const field of ['packetDigest', 'policyDigest']) if (!/^[a-f0-9]{64}$/.test(String(plan[field] ?? ''))) throw extensionError(`GitHub plan ${field} is invalid`, 'INVALID_GITHUB_PLAN');
   if (!ID_PATTERN.test(String(plan.candidateId ?? '')) || !safeLine(plan.title, 240) || !safeBody(plan.body)) throw extensionError('GitHub plan fields are invalid', 'INVALID_GITHUB_PLAN');
   if (plan.existingPullNumber !== undefined) safeNumber(plan.existingPullNumber);
-  if (!Array.isArray(plan.requiredChecks) || plan.requiredChecks.length > 30 || plan.requiredChecks.some((check) => !safeLine(check, 120)) || new Set(plan.requiredChecks).size !== plan.requiredChecks.length) throw extensionError('GitHub plan requiredChecks are invalid', 'INVALID_GITHUB_PLAN');
+  if (!validRequiredChecks(plan.requiredChecks)) throw extensionError('GitHub plan requiredChecks are invalid', 'INVALID_GITHUB_PLAN');
   if (typeof plan.requireGitHubApproval !== 'boolean' || typeof plan.allowMergeRequest !== 'boolean') throw extensionError('GitHub plan flags are invalid', 'INVALID_GITHUB_PLAN');
   if (plan.draft !== undefined && typeof plan.draft !== 'boolean') throw extensionError('GitHub plan draft flag is invalid', 'INVALID_GITHUB_PLAN');
   return plan;
@@ -47,8 +62,9 @@ export function createGitHubPullRequestPlan({ repository, headRef, baseRef, cand
   if (!object(queue) || queue.candidateId !== candidate.id || queue.candidateSha !== candidate.candidateSha || queue.targetSha !== candidate.targetSha || queue.policyDigest !== candidate.policyDigest) throw extensionError('GitHub plan requires an exact queued candidate tuple', 'GITHUB_PLAN_TUPLE_INVALID');
   if (!safeLine(title, 240) || !safeBody(body)) throw extensionError('GitHub pull request title/body is invalid', 'INVALID_GITHUB_PULL_REQUEST');
   if (existingPullNumber !== null) safeNumber(existingPullNumber);
-  if (!Array.isArray(requiredChecks) || requiredChecks.length > 30 || requiredChecks.some((check) => !safeLine(check, 120)) || new Set(requiredChecks).size !== requiredChecks.length) throw extensionError('GitHub requiredChecks are invalid', 'INVALID_GITHUB_PLAN');
+  if (!validRequiredChecks(requiredChecks)) throw extensionError('GitHub requiredChecks are invalid', 'INVALID_GITHUB_PLAN');
   if (typeof requireGitHubApproval !== 'boolean' || typeof allowMergeRequest !== 'boolean' || typeof draft !== 'boolean') throw extensionError('GitHub plan flags are invalid', 'INVALID_GITHUB_PLAN');
-  const plan = { schemaVersion: 1, provider: 'github-v1', repository, headRef, headSha: candidate.candidateSha, baseRef, candidateId: candidate.id, candidateSha: candidate.candidateSha, targetSha: candidate.targetSha, packetDigest: candidate.packetDigest, policyDigest: candidate.policyDigest, title, body, ...(existingPullNumber ? { existingPullNumber } : {}), requiredChecks: [...requiredChecks].sort(), requireGitHubApproval, allowMergeRequest, draft };
+  if (allowMergeRequest && requiredChecks.length === 0) throw extensionError('a GitHub plan that allows a merge request must name at least one required check', 'GITHUB_MERGE_CHECKS_REQUIRED');
+  const plan = { schemaVersion: 1, provider: 'github-v1', repository, headRef, headSha: candidate.candidateSha, baseRef, candidateId: candidate.id, candidateSha: candidate.candidateSha, targetSha: candidate.targetSha, packetDigest: candidate.packetDigest, policyDigest: candidate.policyDigest, title, body, ...(existingPullNumber ? { existingPullNumber } : {}), requiredChecks: [...requiredChecks].sort((left, right) => (requiredCheckName(left) < requiredCheckName(right) ? -1 : requiredCheckName(left) > requiredCheckName(right) ? 1 : 0)), requireGitHubApproval, allowMergeRequest, draft };
   return { ...plan, digest: digest(plan) };
 }

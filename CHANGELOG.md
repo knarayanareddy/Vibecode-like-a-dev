@@ -3,9 +3,18 @@
 This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) principles. Releases are also published through GitHub releases and tags.
 
 ## [Unreleased]
+### Security
+- MCP and Runtime API profile answers are confined to `profile.json`/`profile.draft.json` under the project root (no absolute paths, `..`, symlinks or `.vld/`), restricted to known question fields (closing a prototype-pollution path), never echo parse-error content, and the Runtime API needs a dated waiver to lower a risk flag. Sign-off reads use own-property checks.
+- GitHub merge gates count only `OWNER`/`MEMBER`/`COLLABORATOR` approvals, use each reviewer's latest decisive review and block on an outstanding change request, refuse merge-enabled plans with no required checks, and accept app-pinned `{ name, appId|appSlug }` required checks.
+- `vld workflow complete` requires `--actor` for approval steps, records the actor, and refuses self-approval by the agent-handoff actor or an agent-looking identity.
+- The model client refuses to send an API key over non-loopback plain `http://`.
+- **Sandbox escape (critical):** host Git on agent-written worktrees no longer follows the worktree's `.git` link. An agent could repoint it at its own config (`core.fsmonitor`) and run commands on the host during `vld build`. The Git directory now comes from the host worktree registry, exec-capable settings are overridden, and a rewritten link fails `WORKTREE_GIT_TAMPERED`.
+- `node-permission` refuses runs that allow child processes (children do not inherit `--permission`); `linux-ns` now runs in its own PID namespace with its own `/proc` (no host argv leaks or signals; timeouts reap `setsid` descendants); the network-deny preload covers `new dgram.Socket` and every `dns`/`dns.promises` `Resolver` query.
+- Receipt tree digests ignore host-owned names only at the workspace root, hash the root `.git` link and symlink targets. Receipts are documented as digests, not signatures.
+- Evidence ledger: exclusive lock around verify+append (concurrent appends lost entries and broke the chain), atomic writes, and a head checkpoint so truncation and deletion fail `vld evidence verify`.
 
-## [0.22.0] - 2026-11-16
 ### Added
+
 - **Live-benchmark honesty, gating and economics (roadmap 5.1).** The outcome harness
   now refuses to spend model API money by accident: `--dry-run` prints a zero-cost
   plan (tasks x arms x repeat, ~prompt tokens), the openai/anthropic/command runners
@@ -22,16 +31,23 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) pr
   tests cover the gates, cost aggregation and the budget cap through the shared
   model-client `command` provider (zero network). Docs: BENCHMARK-REPORT §3 rewritten
   with the gate sequence and the do/do-not-prove contract; README caveat extended.
-
-### Added
-
 - **Provenance and cost ledger (roadmap 4.3):** every delivery candidate carries a verifiable provenance block — model id, prompt hash over the run's model requests (recomputable from the recorded request digests), tool-call transcript digest and token usage/cost — surfaced in the build report, the agent-run receipts, the runtime candidate record and each model-produced evidence entry. The frozen mission budget now bounds every model run (an overrun aborts the mission before any candidate exists), the Studio gains a "Cost & provenance" panel with per-run totals and over-budget alerts, and `vld evidence export --format markdown` renders the hash-chained audit report.
 - **Safe-by-default forge delivery (roadmap 4.2):** governed `runtime forge execute` publishes **draft** pull requests unless `--ready` is passed and draft PRs can never merge (remote draft state is re-checked before the merge endpoint); the PR body gains `Sandbox receipts:` and `Evidence export:` sections; publishing is refused outright when the hash-chained evidence ledger fails verification (`FORGE_EVIDENCE_CHAIN_INVALID`) or an escalation packet (rigor tier >= 2 or money/regulated/destructiveWrites) lacks a human sign-off recorded on the independent review (`FORGE_HUMAN_SIGNOFF_REQUIRED`); the merge gate requires the `spec` status check by default.
 - **Multi-turn mission planner & context assembly (extra, beyond the roadmap):** `vld mission plan` turns a verified packet into a mission definition through a bounded plan → validate → critique → refine model session (`factory/agents/planner.mjs`) whose every turn is gated by Core's `validateMissionDefinition` plus a full-coverage rule (each packet requirement assigned exactly once, repair turn on defects, fail-closed after `--max-turns`). `factory/lib/context.mjs` assembles the deterministic, digest-pinned, character-bounded packet context (project, requirements, product rules, gates, rule-lint, tier scope) with per-work-package slice bundles and explicit truncation reports. Keyless runs fall back to the deterministic `planMissionDefinitionFromPacket` output byte-identically; `--cassette-mode record|replay` gives the session the same record/replay parity as intake and review.
 
-### Changed
+### Fixed
 
-- No other unreleased changes recorded yet.
+- **Enforcement bypasses.** `vld drift check` sees deleted and renamed test files (`+++ /dev/null`), counts assertions per requirement across the whole diff, compares `spec.json` with the base ref (removed requirements, `verify` downgrades and `anchors.exclude` growth block), and reports an unavailable diff as a blocking finding instead of passing. Assertion detection ignores comments, strings, bare `should` and bare comparisons; one skip vocabulary (`{ skip }`, `.skipIf`, `pytest.mark.skipif/xfail`, `@unittest.skip*`, `@Disabled`, …) is shared by spec-check, `vld verify` and review. Report proof no longer accepts a test merely named after the requirement or an ambiguous same-named test in another file. `anchors.exclude` suppressions are counted (rule 12). `enforcement/gates.mjs` exits 2 on a missing or corrupt `spec.json`. JUnit reports without a `file` attribute no longer invent paths. `--lean` packets verify and export.
+- **CLI journey.** The profile written by non-interactive `vld init` is accepted by `plan`/`compile`; malformed profile JSON exits 2 without a stack trace; `vld <cmd> --help`, `vld help <cmd>` and `vld version` work; `vld verify` on a non-packet exits 2 cleanly; `spec-check.mjs --json` prints only JSON.
+- **Runtime.** `vld build` enforces the packet's gates by default (`--no-gates` opts out); SIGINT/SIGTERM cancel the agent and leave the package blocked rather than orphaned. The implementer's prompt and tool output are host-independent (`node-22`, `nodejs`, `node.exe`), so recorded cassettes replay on every distribution.
+- **Adoption.** `vld adopt` no longer claims `production` from test tooling alone; real test files are required.
+- **Requirement ids are permanent (rule 16).** Retired ids, numeric and `REQ-C`, are recorded in `spec.json` (`retiredRequirementIds`) and never reissued; previously an id was free again two recompiles after its requirement dropped out. A returning requirement regains its own id.
+- **Packets are path-independent (rule 1).** Inside a repository, `project.profile` and `packetDir` are recorded relative to the repository root, so packet bytes no longer depend on the working directory or an absolute path.
+- **Provenance is honest (rule 9).** `vld init --interactive` records provenance only for questions it asked (production profiles are asked every remaining risk question); `vld migrate` lists the production fields that need answers instead of writing inferred `false` values.
+- **Stack-appropriate enforcement assets.** The TypeScript contract-test starter ships only to TypeScript/JavaScript packets.
+- **Catalog trust.** Refresh refuses an older signed index, or a changed index at the same version (`CATALOG_ROLLBACK`); a trust root may not list one public key under two ids.
+- **Repaired candidates** must match the tree their last sandboxed repair attempt left (`SANDBOX_RECEIPT_MISMATCH`).
+- **Release & packaging.** Test suites are no longer shipped in the npm package; `release.yml` checks tag, version and CHANGELOG before the long gate, and fails loudly when `NPM_TOKEN` is missing instead of creating a release without a publish; `minimum-node` gates merges; broken archive links fixed; GUIDE examples match the CLI.
 
 ## [0.21.0] - 2026-11-16
 

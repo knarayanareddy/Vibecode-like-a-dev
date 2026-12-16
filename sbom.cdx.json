@@ -27,7 +27,7 @@
       "hashes": [
         {
           "alg": "SHA-256",
-          "content": "facf8fe921131bfdb23a23ca9f891e7eacd6b838c4ee8b9557c956221145127b"
+          "content": "eeb3a282a5a03f188230b18579a2765a7489cde053f5177982a98d930978e2e9"
         }
       ],
       "properties": [
@@ -41,7 +41,7 @@
         },
         {
           "name": "vld:shippedFileCount",
-          "value": "488"
+          "value": "394"
         }
       ]
     }
