@@ -259,7 +259,7 @@ import {
   weeklyReport
 } from '../src/app.js';
 
-// @req REQ-002
+// ${'@req'} REQ-002
 test('the primary journey works end to end', () => {
   const open = createTicket('Pump 3 leaking', 'hvac', 'dana');
   const assigned = assignTicket(open, 'eli');
@@ -269,13 +269,13 @@ test('the primary journey works end to end', () => {
   assert.equal(resolved.repairNote, 'replaced gasket');
 });
 
-// @req REQ-004
+// ${'@req'} REQ-004
 test('tickets and repair notes survive a service restart', () => {
   const resolved = resolveTicket(createTicket('Door jammed', 'doors', 'ana'), 'oiled hinge');
   assert.deepEqual(restore(persist(resolved)), resolved);
 });
 
-// @req REQ-003
+// ${'@req'} REQ-003
 test("the product's own rules are named and pinned", () => {
   assert.equal(Object.keys(RULES).length, 3);
   assert.equal(RULES['ticket-category-required'], 'Every ticket must include an equipment category.');

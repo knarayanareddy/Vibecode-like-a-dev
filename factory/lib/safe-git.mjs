@@ -32,9 +32,15 @@ const HARDENING = [
 
 function real(target) {
   try {
-    return realpathSync(target);
+    // On Windows, realpathSync.native expands 8.3 short paths (e.g. RUNNER~1)
+    // to match the long paths Git writes into <common-dir>/worktrees/*/gitdir.
+    return (realpathSync.native ?? realpathSync)(target);
   } catch {
-    return path.resolve(target);
+    try {
+      return realpathSync(target);
+    } catch {
+      return path.resolve(target);
+    }
   }
 }
 
