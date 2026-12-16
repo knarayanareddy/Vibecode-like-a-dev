@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 
 import { agentModelBrokerSpec } from '../lib/agent-adapters.mjs';
+import { selectSandboxBackend } from '../lib/sandbox/backends.mjs';
 import {
   computeTranscriptDigest,
   harvestTranscripts,
@@ -294,6 +295,15 @@ test('P3.3 hard step limit aborts the loop and records the reason', async (t) =>
 });
 
 test('P3.3 acceptance: Todo CLI from Test F builds green with adapter sandboxed-agent against a cassette', async (t) => {
+  try {
+    selectSandboxBackend({ requested: 'auto', executable: process.execPath, allowChildProcess: true });
+  } catch (error) {
+    if (error?.code === 'SANDBOX_UNAVAILABLE') {
+      t.skip('sandboxed-agent requires an OS sandbox backend that can confine child processes (not available on this host)');
+      return;
+    }
+    throw error;
+  }
   const dir = mkdtempSync(path.join(os.tmpdir(), 'vld-p33-accept-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const proj = path.join(dir, 'todo-cli');

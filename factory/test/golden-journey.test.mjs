@@ -26,6 +26,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { planMissionDefinitionFromPacket } from '../lib/missions.mjs';
+import { selectSandboxBackend } from '../lib/sandbox/backends.mjs';
 import { applyStorageOverlay } from './fixtures/golden-journey/record.mjs';
 import {
   FIXTURE_DIR,
@@ -50,6 +51,15 @@ function jsonOut(stdout) {
 }
 
 test('P4.1 golden journey: paragraph to PR with receipts and a verified evidence chain', async (t) => {
+  try {
+    selectSandboxBackend({ requested: 'auto', executable: process.execPath, allowChildProcess: true });
+  } catch (error) {
+    if (error?.code === 'SANDBOX_UNAVAILABLE') {
+      t.skip('sandboxed-agent requires an OS sandbox backend that can confine child processes (not available on this host)');
+      return;
+    }
+    throw error;
+  }
   const root = mkdtempSync(path.join(os.tmpdir(), 'vld-golden-journey-'));
   t.after(() => { if (process.env.KEEP_GOLDEN_JOURNEY) console.log(`kept journey project: ${root}`); else rmSync(root, { recursive: true, force: true }); });
   const { project, remote } = await makeProject(root);

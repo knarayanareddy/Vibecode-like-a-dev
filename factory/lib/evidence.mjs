@@ -183,7 +183,10 @@ function withLedgerLock(ledgerFile, fn) {
       fd = openSync(lock, 'wx');
       writeSync(fd, String(process.pid));
     } catch (error) {
-      if (error.code !== 'EEXIST') throw error;
+      // On Windows NTFS, opening a lock file concurrently being deleted or closed
+      // can fail transiently with EPERM/EACCES instead of EEXIST.
+      const transientWinLock = process.platform === 'win32' && (error.code === 'EPERM' || error.code === 'EACCES');
+      if (error.code !== 'EEXIST' && !transientWinLock) throw error;
       try {
         if (Date.now() - statSync(lock).mtimeMs > LOCK_STALE_MS) rmSync(lock, { force: true });
       } catch {}

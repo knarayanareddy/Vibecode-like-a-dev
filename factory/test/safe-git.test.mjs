@@ -5,7 +5,7 @@
  */
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -40,7 +40,11 @@ function plantFsmonitor(worktree, marker) {
   mkdirSync(path.join(evil, 'refs', 'heads'), { recursive: true });
   writeFileSync(path.join(evil, 'HEAD'), 'ref: refs/heads/main\n');
   writeFileSync(path.join(evil, 'config'), `[core]\n\trepositoryformatversion = 0\n\tfsmonitor = "touch '${marker}'; false"\n`);
-  writeFileSync(path.join(worktree, '.git'), 'gitdir: ./node_modules/.e\n');
+  const link = path.join(worktree, '.git');
+  // Git on Windows can mark linked worktree `.git` files read-only/hidden.
+  try { chmodSync(link, 0o600); } catch {}
+  try { rmSync(link, { force: true }); } catch {}
+  writeFileSync(link, 'gitdir: ./node_modules/.e\n');
 }
 
 test('trusted worktree Git resolves the gitdir from the host registry and refuses a rewritten link', (t) => {
