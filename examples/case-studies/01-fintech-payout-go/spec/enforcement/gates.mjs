@@ -578,7 +578,16 @@ const TEST_PATH = /(^|\/)(tests?|__tests__|spec|e2e)\//i;
 const TEST_NAME = /\.(test|spec)\.[a-z]+$|(^|\/)test_[^/]+\.py$|_test\.(py|go|rb|rs|exs)$|Tests?\.(java|kt|cs|php)$/;
 const ANCHOR_LINE = /@req\s+(REQ-(?:C\d{2,}|\d{3,}))/g;
 const SUPPRESSED = /@req-ignore/i;
-const ASSERTION_SIGNAL = /\b(?:assert[A-Za-z0-9_.]*|expect\s*\(|should\b|require\.[A-Z]\w*|t\.(?:Fatal|Fatalf|Error|Errorf|Fail|FailNow)|pytest\.raises|raises\s*\(|rejects\b|throws\b)\b|!==|===|!=|==|<=|>=/;
+// Bare `should` and bare comparison operators are not assertions (they match test
+// titles and loops); comments and strings are blanked first. Mirrors spec-check.mjs.
+const ASSERTION_SIGNAL =
+  /^[ \t]*assert\s+\S|\b(?:assert\s*!?\s*\(|assert_[a-z0-9_]+\s*!?\s*\(|assert\.[A-Za-z_]\w*\s*\(|assert[A-Z]\w*\s*\(|Assert\.[A-Z]\w*\s*\(|refute(?:_\w+)?\b|expect\s*\(|should\s*\.\s*\w+|should(?:_not)?\s+(?:eq|eql|equal|be|have|include|match|raise_error|contain)\b|require\.[A-Z]\w*\s*\(|[tbf]\.(?:Fatal|Fatalf|Error|Errorf|Fail|FailNow)\b|pytest\.raises|raises\s*\(|(?:rejects|throws)\s*\()|\.should\b/m;
+const stripCommentsAndStrings = (source, file) => String(source ?? '').replace(
+  /\.(?:py|rb|sh|exs|feature)$/i.test(String(file ?? ''))
+    ? /"""[\s\S]*?"""|'''[\s\S]*?'''|#[^\n]*|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g
+    : /\/\*[\s\S]*?\*\/|\/\/[^\n]*|`(?:\\[\s\S]|[^`\\])*`|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'/g,
+  (token) => (/^(?:#|\/\/|\/\*)/.test(token) ? token.replace(/[^\n]/g, '') : `${token[0]}${token[0]}${token.replace(/[^\n]/g, '')}`)
+);
 
 function walk(dir, out = []) {
   let entries;
@@ -651,12 +660,23 @@ const read = (file) => {
 const toRegExp = (pattern) => new RegExp(pattern.replace(/^\(\?i\)/, ''), 'i');
 const matchesAll = (text, patterns) => patterns.every((pattern) => toRegExp(pattern).test(text));
 
+// The gate list is read from spec.json, which is an editable file. A missing or
+// corrupt spec.json used to mean "zero gates, PASS"; it is now a hard failure,
+// and the gates embedded in this runner at compile time are the expected list.
 let spec = null;
 try {
   spec = JSON.parse(readFileSync(path.join(PACKET, 'spec.json'), 'utf8'));
-} catch {
-  spec = null;
+} catch (error) {
+  console.error(`\n✗ gate-runner: cannot read ${path.join(PACKET, 'spec.json')} (${error.code ?? error.message}); refusing to report a pass with no gates.\n`);
+  process.exit(2);
 }
+if (!spec || typeof spec !== 'object' || !Array.isArray(spec.gates)) {
+  console.error('\n✗ gate-runner: spec.json has no gates list; refusing to report a pass with no gates.\n');
+  process.exit(2);
+}
+
+// Anchors skipped by @req-ignore or anchors.exclude; always reported (suppression is never silent).
+let ignoredAnchors = 0;
 
 /** Requirement ids proven by source/test markers, matching the shipped drift guard. */
 function anchored() {
@@ -665,13 +685,23 @@ function anchored() {
   const known = new Set((spec?.requirements ?? []).map((requirement) => requirement.id));
   const exclusions = Array.isArray(spec?.anchors?.exclude) ? spec.anchors.exclude : [];
   const exclusionPatterns = exclusions.map(globToRegExp);
+  ignoredAnchors = 0;
   for (const file of repoFiles) {
-    if (!SOURCE.test(file) || exclusionPatterns.some((pattern) => pattern.test(file))) continue;
+    if (!SOURCE.test(file)) continue;
+    const excluded = exclusionPatterns.some((pattern) => pattern.test(file));
     const text = read(file);
     if (!text.includes('@req')) continue;
+    if (excluded) {
+      ignoredAnchors += [...text.matchAll(ANCHOR_LINE)].length;
+      continue;
+    }
     const isTest = TEST_PATH.test(file) || TEST_NAME.test(file);
     for (const line of text.split('\n')) {
-      if (!line.includes('@req') || SUPPRESSED.test(line)) continue;
+      if (!line.includes('@req')) continue;
+      if (SUPPRESSED.test(line)) {
+        ignoredAnchors += [...line.matchAll(ANCHOR_LINE)].length;
+        continue;
+      }
       for (const match of line.matchAll(ANCHOR_LINE)) {
         const id = match[1];
         if (!known.has(id)) {
@@ -766,7 +796,7 @@ function check(rule) {
         const test = byId.get(id);
         if (!test || !rule.testGlob.some((glob) => matches(glob).test(test)) || !repoFiles.includes(test)) { missing.push(id); continue; }
         const source = read(test);
-        if (!new RegExp(`@req\\s+${id}\\b`).test(source) || !ASSERTION_SIGNAL.test(source)) missing.push(id);
+        if (!new RegExp(`@req\\s+${id}\\b`).test(source) || !ASSERTION_SIGNAL.test(stripCommentsAndStrings(source, test))) missing.push(id);
       }
       return missing.length === 0
         ? { status: 'pass', detail: `${expected.length} automated requirement(s) have separate semantic-oracle test evidence` }
@@ -867,7 +897,13 @@ function scrubbedGateEnv() {
 
 function runGateCmd(argv, { timeoutMs = 45_000 } = {}) {
   const t0 = Date.now();
-  const res = spawnSync(argv[0], argv.slice(1), {
+  // Node >= 22.20 refuses direct spawn of .cmd/.bat (CVE-2024-27980 mitigation)
+  // with EINVAL; route them through cmd.exe with a quoted command line instead.
+  const isWinShim = process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(argv[0]);
+  const [cmd, cmdArgs] = isWinShim
+    ? [process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', argv.map((a) => (/^[A-Za-z0-9_./:\\-]+$/.test(a) ? a : `"${String(a).replace(/"/g, '\\"')}"`)).join(' ')]]
+    : [argv[0], argv.slice(1)];
+  const res = spawnSync(cmd, cmdArgs, {
     cwd: REPO,
     env: scrubbedGateEnv(),
     encoding: 'utf8',
@@ -1096,7 +1132,10 @@ function inspectMutationReport(tier) {
   return { state: 'pass', score, threshold, detail: `executed mutation score ${pct}% (${killed}/${total} killed) >= ${reqPct}% floor` };
 }
 
-const gates = (spec?.gates ?? []).map((gate) => gate.id);
+const gates = spec.gates.map((gate) => gate?.id);
+// Gates compiled into this runner that spec.json no longer lists: trimming the
+// gates array must not silently remove a check.
+const droppedGates = Object.keys(RULES).filter((id) => !gates.includes(id));
 const specTier = Number(spec?.rigor?.tier ?? 1);
 
 // Phase selection: a gate whose milestone is later than the requested phase is
@@ -1109,6 +1148,9 @@ if (PHASE !== null && (!Number.isInteger(phaseLimit) || phaseLimit < 0)) {
 }
 
 const results = [];
+for (const id of droppedGates) {
+  results.push({ id, status: 'fail', verdictLabel: 'FAIL', mode: 'static', detail: 'this gate is compiled into the runner but missing from spec.json; recompile instead of editing the gate list', how: RULES[id].how ?? '', mechanism: RULES[id].mechanism ?? '', phase: 0 });
+}
 for (const id of gates) {
   const rule = RULES[id];
   if (!rule) {
@@ -1283,6 +1325,7 @@ const summary = {
   acceptedIds: accepted.map((entry) => entry.id),
   expired: expired.length,
   phase: phaseLimit,
+  ignoredAnchors,
   results
 };
 
@@ -1343,6 +1386,9 @@ if (JSON_OUT) {
   }
   for (const entry of expired) {
     console.log(`  ✗ ${entry.id.padEnd(18)} waiver expired ${entry.expires} · owner ${entry.owner}`);
+  }
+  if (ignoredAnchors > 0) {
+    console.log(`\n· ${ignoredAnchors} anchor(s) ignored by @req-ignore or spec.json anchors.exclude`);
   }
   if (summary.deferred > 0) {
     console.log(`\n  ${summary.deferred} gate(s) belong to a later milestone than phase ${phaseLimit}; they are reported, not enforced. Run without --phase to require all of them.`);

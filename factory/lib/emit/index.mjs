@@ -105,9 +105,9 @@ export function renderPacket(plan, outDir, { packetDir, lean = false } = {}) {
   const files = new Map();
 
   if (lean) {
-    // The lean packet is the entry point plus the manifest. AGENTS.md already carries
-    // the requirements, the gates, the commands and the rules; spec.json carries the
-    // criteria an automated check reads.
+    // The lean packet is the entry point, the manifest, and the checkers that can
+    // fail. AGENTS.md already carries the requirements, the gates, the commands and
+    // the rules; spec.json carries the criteria an automated check reads.
     files.set('spec.json', manifest(emitted, d, { lean: true }));
     files.set('AGENTS.md', agentsMd(emitted, d, { lean: true }));
   } else if (emitted.packet === 'single-file') {

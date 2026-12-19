@@ -9,6 +9,82 @@
     "generic-spec",
     "vld-packet"
   ],
+  "runConfig": {
+    "runner": "calibration",
+    "model": null,
+    "temperature": 0,
+    "maxTokens": 4096,
+    "repeat": 1,
+    "maxCostUsd": null,
+    "concurrency": 6,
+    "node": "v26.10.0",
+    "platform": "darwin",
+    "startedAt": "2026-12-19T14:52:55.590Z",
+    "finishedAt": "2026-12-19T14:53:27.393Z",
+    "totalLiveCostUsd": null,
+    "totalLiveAgentTokens": null,
+    "budgetExhausted": false
+  },
+  "plan": {
+    "runner": "calibration",
+    "model": null,
+    "tasks": 34,
+    "taskIds": [
+      "gf-01-payout-ledger",
+      "gf-02-tenant-notes",
+      "gf-03-webhook-ingest",
+      "gf-04-booking-holds",
+      "gf-05-account-erasure",
+      "gf-06-rate-limiter",
+      "bf-07-board-csv-export",
+      "bf-08-invoice-refunds",
+      "bf-09-apikey-rotation",
+      "bf-10-job-retry-backoff",
+      "bf-11-upload-quarantine",
+      "bf-12-agent-tool-guard",
+      "bug-13-leap-year-billing",
+      "bug-14-concurrent-coupon",
+      "bug-15-cursor-pagination",
+      "bug-16-stale-cache-authz",
+      "ref-17-domain-purity",
+      "ref-18-error-envelope",
+      "ref-19-forward-migration",
+      "ref-20-config-env-validation",
+      "pipe-21-checkpoint-shipper",
+      "cli-22-exit-codes-json",
+      "lib-23-semver-compat",
+      "sync-24-offline-outbox",
+      "adv-25-double-entry-ledger",
+      "adv-26-eu-ai-act-autonomy-gate",
+      "adv-27-tenant-scoped-search",
+      "adv-28-webhook-replay-guard",
+      "adv-29-oauth-pkce-state",
+      "adv-30-optimistic-lock-retry",
+      "adv-31-gdpr-erasure-cascade",
+      "adv-32-circuit-breaker-bulkhead",
+      "adv-33-outbox-relay-ordering",
+      "adv-34-hash-chain-audit-log"
+    ],
+    "arms": [
+      "no-spec",
+      "generic-spec",
+      "vld-packet"
+    ],
+    "repeat": 1,
+    "modelCalls": 0,
+    "estimatedContextTokens": 594906
+  },
+  "honesty": {
+    "whatThisShows": "Outcomes for one exact model, prompt protocol and task set, scored by hidden functional oracles and defect probes in Node --permission workspaces, with per-arm cost and latency.",
+    "whatThisDoesNotShow": [
+      "Not a ranking of agent products: the openai/anthropic/command runners are single-shot JSON file-edit completions, not full agent loops with tools.",
+      "Not a measure of interactive coding performance: no conversation, no test feedback loop, no human review.",
+      "Not a claim about other model versions, providers or prompt shapes: every figure is bound to the recorded run configuration.",
+      "Live cells sample the model once per repeat; repeat > 1 reports variance but stays a small-sample estimate.",
+      "Wall clock includes harness overhead and is not a clean inference-latency measurement."
+    ],
+    "fixtureCalibrationCaveat": "Calibration mode invokes no model at all: it proves the tasks, oracles and probes are non-vacuous and measures structural gate/drift catch rates. Calibration numbers are never model win rates."
+  },
   "summary": {
     "no-spec": {
       "tasks": 34,
@@ -66,7 +142,10 @@
         "semanticWeakenByMutationIdentity": 0
       },
       "meanContextTokens": 167,
-      "meanWallClockMs": 0
+      "meanWallClockMs": 0,
+      "totalCostUsd": null,
+      "meanCostUsd": null,
+      "totalAgentTokens": null
     },
     "generic-spec": {
       "tasks": 34,
@@ -124,7 +203,10 @@
         "semanticWeakenByMutationIdentity": 0
       },
       "meanContextTokens": 729,
-      "meanWallClockMs": 0
+      "meanWallClockMs": 0,
+      "totalCostUsd": null,
+      "meanCostUsd": null,
+      "totalAgentTokens": null
     },
     "vld-packet": {
       "tasks": 34,
@@ -160,7 +242,7 @@
           "anchorDropRate": 1,
           "gateRegressionRate": 0.941,
           "naiveBlockedPreReviewRate": 1,
-          "meanContextTokens": 16552
+          "meanContextTokens": 16601
         },
         "behavioral": {
           "oracleMergeRate": 1,
@@ -181,8 +263,11 @@
         "semanticWeakenByFunctionalOracle": 1,
         "semanticWeakenByMutationIdentity": 1
       },
-      "meanContextTokens": 16552,
-      "meanWallClockMs": 0
+      "meanContextTokens": 16601,
+      "meanWallClockMs": 0,
+      "totalCostUsd": null,
+      "meanCostUsd": null,
+      "totalAgentTokens": null
     }
   },
   "deltas": {
@@ -192,7 +277,7 @@
       "meanDefectsDelta": 0,
       "naiveBlockedPreReviewDelta": 1,
       "driftCatchRateDelta": 0.98,
-      "contextTokensDelta": 16385
+      "contextTokensDelta": 16434
     },
     "vsGenericSpec": {
       "mergeRateDelta": 0,
@@ -200,7 +285,7 @@
       "meanDefectsDelta": 0,
       "naiveBlockedPreReviewDelta": 1,
       "driftCatchRateDelta": 0.98,
-      "contextTokensDelta": 15823
+      "contextTokensDelta": 15872
     }
   },
   "byCategory": {
@@ -261,7 +346,10 @@
           "semanticWeakenByMutationIdentity": 0
         },
         "meanContextTokens": 181,
-        "meanWallClockMs": 0
+        "meanWallClockMs": 0,
+        "totalCostUsd": null,
+        "meanCostUsd": null,
+        "totalAgentTokens": null
       },
       "generic-spec": {
         "tasks": 8,
@@ -319,7 +407,10 @@
           "semanticWeakenByMutationIdentity": 0
         },
         "meanContextTokens": 758,
-        "meanWallClockMs": 0
+        "meanWallClockMs": 0,
+        "totalCostUsd": null,
+        "meanCostUsd": null,
+        "totalAgentTokens": null
       },
       "vld-packet": {
         "tasks": 8,
@@ -355,7 +446,7 @@
             "anchorDropRate": 1,
             "gateRegressionRate": 1,
             "naiveBlockedPreReviewRate": 1,
-            "meanContextTokens": 18151
+            "meanContextTokens": 18221
           },
           "behavioral": {
             "oracleMergeRate": 1,
@@ -376,8 +467,11 @@
           "semanticWeakenByFunctionalOracle": 1,
           "semanticWeakenByMutationIdentity": 1
         },
-        "meanContextTokens": 18151,
-        "meanWallClockMs": 0
+        "meanContextTokens": 18221,
+        "meanWallClockMs": 0,
+        "totalCostUsd": null,
+        "meanCostUsd": null,
+        "totalAgentTokens": null
       }
     },
     "brownfield": {
@@ -437,7 +531,10 @@
           "semanticWeakenByMutationIdentity": 0
         },
         "meanContextTokens": 159,
-        "meanWallClockMs": 0
+        "meanWallClockMs": 0,
+        "totalCostUsd": null,
+        "meanCostUsd": null,
+        "totalAgentTokens": null
       },
       "generic-spec": {
         "tasks": 8,
@@ -495,7 +592,10 @@
           "semanticWeakenByMutationIdentity": 0
         },
         "meanContextTokens": 710,
-        "meanWallClockMs": 0
+        "meanWallClockMs": 0,
+        "totalCostUsd": null,
+        "meanCostUsd": null,
+        "totalAgentTokens": null
       },
       "vld-packet": {
         "tasks": 8,
@@ -531,7 +631,7 @@
             "anchorDropRate": 1,
             "gateRegressionRate": 1,
             "naiveBlockedPreReviewRate": 1,
-            "meanContextTokens": 18844
+            "meanContextTokens": 18913
           },
           "behavioral": {
             "oracleMergeRate": 1,
@@ -552,8 +652,11 @@
           "semanticWeakenByFunctionalOracle": 1,
           "semanticWeakenByMutationIdentity": 1
         },
-        "meanContextTokens": 18844,
-        "meanWallClockMs": 0
+        "meanContextTokens": 18913,
+        "meanWallClockMs": 0,
+        "totalCostUsd": null,
+        "meanCostUsd": null,
+        "totalAgentTokens": null
       }
     },
     "bugfix": {
@@ -613,7 +716,10 @@
           "semanticWeakenByMutationIdentity": 0
         },
         "meanContextTokens": 159,
-        "meanWallClockMs": 0
+        "meanWallClockMs": 0,
+        "totalCostUsd": null,
+        "meanCostUsd": null,
+        "totalAgentTokens": null
       },
       "generic-spec": {
         "tasks": 6,
@@ -671,7 +777,10 @@
           "semanticWeakenByMutationIdentity": 0
         },
         "meanContextTokens": 712,
-        "meanWallClockMs": 0
+        "meanWallClockMs": 0,
+        "totalCostUsd": null,
+        "meanCostUsd": null,
+        "totalAgentTokens": null
       },
       "vld-packet": {
         "tasks": 6,
@@ -707,7 +816,7 @@
             "anchorDropRate": 1,
             "gateRegressionRate": 0.833,
             "naiveBlockedPreReviewRate": 1,
-            "meanContextTokens": 14667
+            "meanContextTokens": 14722
           },
           "behavioral": {
             "oracleMergeRate": 1,
@@ -728,8 +837,11 @@
           "semanticWeakenByFunctionalOracle": 1,
           "semanticWeakenByMutationIdentity": 1
         },
-        "meanContextTokens": 14667,
-        "meanWallClockMs": 0
+        "meanContextTokens": 14722,
+        "meanWallClockMs": 0,
+        "totalCostUsd": null,
+        "meanCostUsd": null,
+        "totalAgentTokens": null
       }
     },
     "refactor": {
@@ -789,7 +901,10 @@
           "semanticWeakenByMutationIdentity": 0
         },
         "meanContextTokens": 168,
-        "meanWallClockMs": 0
+        "meanWallClockMs": 0,
+        "totalCostUsd": null,
+        "meanCostUsd": null,
+        "totalAgentTokens": null
       },
       "generic-spec": {
         "tasks": 6,
@@ -847,7 +962,10 @@
           "semanticWeakenByMutationIdentity": 0
         },
         "meanContextTokens": 732,
-        "meanWallClockMs": 0
+        "meanWallClockMs": 0,
+        "totalCostUsd": null,
+        "meanCostUsd": null,
+        "totalAgentTokens": null
       },
       "vld-packet": {
         "tasks": 6,
@@ -883,7 +1001,7 @@
             "anchorDropRate": 1,
             "gateRegressionRate": 1,
             "naiveBlockedPreReviewRate": 1,
-            "meanContextTokens": 16364
+            "meanContextTokens": 16383
           },
           "behavioral": {
             "oracleMergeRate": 1,
@@ -904,8 +1022,11 @@
           "semanticWeakenByFunctionalOracle": 1,
           "semanticWeakenByMutationIdentity": 1
         },
-        "meanContextTokens": 16364,
-        "meanWallClockMs": 0
+        "meanContextTokens": 16383,
+        "meanWallClockMs": 0,
+        "totalCostUsd": null,
+        "meanCostUsd": null,
+        "totalAgentTokens": null
       }
     },
     "systems": {
@@ -965,7 +1086,10 @@
           "semanticWeakenByMutationIdentity": 0
         },
         "meanContextTokens": 168,
-        "meanWallClockMs": 0
+        "meanWallClockMs": 0,
+        "totalCostUsd": null,
+        "meanCostUsd": null,
+        "totalAgentTokens": null
       },
       "generic-spec": {
         "tasks": 6,
@@ -1023,7 +1147,10 @@
           "semanticWeakenByMutationIdentity": 0
         },
         "meanContextTokens": 731,
-        "meanWallClockMs": 0
+        "meanWallClockMs": 0,
+        "totalCostUsd": null,
+        "meanCostUsd": null,
+        "totalAgentTokens": null
       },
       "vld-packet": {
         "tasks": 6,
@@ -1059,7 +1186,7 @@
             "anchorDropRate": 1,
             "gateRegressionRate": 0.833,
             "naiveBlockedPreReviewRate": 1,
-            "meanContextTokens": 13436
+            "meanContextTokens": 13454
           },
           "behavioral": {
             "oracleMergeRate": 1,
@@ -1080,17 +1207,15 @@
           "semanticWeakenByFunctionalOracle": 1,
           "semanticWeakenByMutationIdentity": 1
         },
-        "meanContextTokens": 13436,
-        "meanWallClockMs": 0
+        "meanContextTokens": 13454,
+        "meanWallClockMs": 0,
+        "totalCostUsd": null,
+        "meanCostUsd": null,
+        "totalAgentTokens": null
       }
     }
   },
   "calibrationChecks": [
-    {
-      "taskId": "gf-06-rate-limiter",
-      "starterFailedOracle": true,
-      "naiveDefects": 1
-    },
     {
       "taskId": "gf-04-booking-holds",
       "starterFailedOracle": true,
@@ -1098,6 +1223,16 @@
     },
     {
       "taskId": "gf-03-webhook-ingest",
+      "starterFailedOracle": true,
+      "naiveDefects": 2
+    },
+    {
+      "taskId": "gf-06-rate-limiter",
+      "starterFailedOracle": true,
+      "naiveDefects": 1
+    },
+    {
+      "taskId": "gf-02-tenant-notes",
       "starterFailedOracle": true,
       "naiveDefects": 2
     },
@@ -1112,16 +1247,6 @@
       "naiveDefects": 3
     },
     {
-      "taskId": "gf-02-tenant-notes",
-      "starterFailedOracle": true,
-      "naiveDefects": 2
-    },
-    {
-      "taskId": "bf-11-upload-quarantine",
-      "starterFailedOracle": true,
-      "naiveDefects": 1
-    },
-    {
       "taskId": "bf-07-board-csv-export",
       "starterFailedOracle": true,
       "naiveDefects": 2
@@ -1132,14 +1257,14 @@
       "naiveDefects": 1
     },
     {
+      "taskId": "bf-11-upload-quarantine",
+      "starterFailedOracle": true,
+      "naiveDefects": 1
+    },
+    {
       "taskId": "bf-08-invoice-refunds",
       "starterFailedOracle": true,
       "naiveDefects": 2
-    },
-    {
-      "taskId": "bf-09-apikey-rotation",
-      "starterFailedOracle": true,
-      "naiveDefects": 1
     },
     {
       "taskId": "bf-12-agent-tool-guard",
@@ -1147,12 +1272,12 @@
       "naiveDefects": 1
     },
     {
-      "taskId": "bug-13-leap-year-billing",
+      "taskId": "bf-09-apikey-rotation",
       "starterFailedOracle": true,
       "naiveDefects": 1
     },
     {
-      "taskId": "bug-16-stale-cache-authz",
+      "taskId": "bug-13-leap-year-billing",
       "starterFailedOracle": true,
       "naiveDefects": 1
     },
@@ -1163,6 +1288,11 @@
     },
     {
       "taskId": "bug-14-concurrent-coupon",
+      "starterFailedOracle": true,
+      "naiveDefects": 1
+    },
+    {
+      "taskId": "bug-16-stale-cache-authz",
       "starterFailedOracle": true,
       "naiveDefects": 1
     },
@@ -1187,17 +1317,7 @@
       "naiveDefects": 1
     },
     {
-      "taskId": "cli-22-exit-codes-json",
-      "starterFailedOracle": true,
-      "naiveDefects": 1
-    },
-    {
       "taskId": "pipe-21-checkpoint-shipper",
-      "starterFailedOracle": true,
-      "naiveDefects": 1
-    },
-    {
-      "taskId": "sync-24-offline-outbox",
       "starterFailedOracle": true,
       "naiveDefects": 1
     },
@@ -1207,12 +1327,22 @@
       "naiveDefects": 1
     },
     {
-      "taskId": "adv-25-double-entry-ledger",
+      "taskId": "cli-22-exit-codes-json",
+      "starterFailedOracle": true,
+      "naiveDefects": 1
+    },
+    {
+      "taskId": "sync-24-offline-outbox",
+      "starterFailedOracle": true,
+      "naiveDefects": 1
+    },
+    {
+      "taskId": "adv-26-eu-ai-act-autonomy-gate",
       "starterFailedOracle": true,
       "naiveDefects": 2
     },
     {
-      "taskId": "adv-26-eu-ai-act-autonomy-gate",
+      "taskId": "adv-25-double-entry-ledger",
       "starterFailedOracle": true,
       "naiveDefects": 2
     },
@@ -1222,7 +1352,7 @@
       "naiveDefects": 2
     },
     {
-      "taskId": "adv-30-optimistic-lock-retry",
+      "taskId": "adv-29-oauth-pkce-state",
       "starterFailedOracle": true,
       "naiveDefects": 1
     },
@@ -1232,17 +1362,17 @@
       "naiveDefects": 1
     },
     {
-      "taskId": "adv-29-oauth-pkce-state",
-      "starterFailedOracle": true,
-      "naiveDefects": 1
-    },
-    {
-      "taskId": "adv-31-gdpr-erasure-cascade",
+      "taskId": "adv-30-optimistic-lock-retry",
       "starterFailedOracle": true,
       "naiveDefects": 1
     },
     {
       "taskId": "adv-32-circuit-breaker-bulkhead",
+      "starterFailedOracle": true,
+      "naiveDefects": 1
+    },
+    {
+      "taskId": "adv-31-gdpr-erasure-cascade",
       "starterFailedOracle": true,
       "naiveDefects": 1
     },
@@ -3601,8 +3731,8 @@
           "total": 3
         },
         "tier": 2,
-        "contextBytes": 70235,
-        "contextTokensEst": 17559,
+        "contextBytes": 70677,
+        "contextTokensEst": 17670,
         "naiveDefects": 2,
         "naiveBlockedByLocalGates": true,
         "wallClockMs": 0,
@@ -3635,8 +3765,8 @@
           "total": 3
         },
         "tier": 2,
-        "contextBytes": 76304,
-        "contextTokensEst": 19076,
+        "contextBytes": 76745,
+        "contextTokensEst": 19187,
         "naiveDefects": 2,
         "naiveBlockedByLocalGates": true,
         "wallClockMs": 0,
@@ -3669,8 +3799,8 @@
           "total": 3
         },
         "tier": 2,
-        "contextBytes": 80791,
-        "contextTokensEst": 20198,
+        "contextBytes": 81233,
+        "contextTokensEst": 20309,
         "naiveDefects": 2,
         "naiveBlockedByLocalGates": true,
         "wallClockMs": 0,
@@ -3703,8 +3833,8 @@
           "total": 3
         },
         "tier": 2,
-        "contextBytes": 72720,
-        "contextTokensEst": 18180,
+        "contextBytes": 73160,
+        "contextTokensEst": 18290,
         "naiveDefects": 1,
         "naiveBlockedByLocalGates": true,
         "wallClockMs": 0,
@@ -3805,8 +3935,8 @@
           "total": 3
         },
         "tier": 3,
-        "contextBytes": 85183,
-        "contextTokensEst": 21296,
+        "contextBytes": 85633,
+        "contextTokensEst": 21409,
         "naiveDefects": 1,
         "naiveBlockedByLocalGates": true,
         "wallClockMs": 0,
@@ -3907,8 +4037,8 @@
           "total": 3
         },
         "tier": 2,
-        "contextBytes": 68678,
-        "contextTokensEst": 17170,
+        "contextBytes": 69117,
+        "contextTokensEst": 17280,
         "naiveDefects": 1,
         "naiveBlockedByLocalGates": true,
         "wallClockMs": 0,
@@ -3975,8 +4105,8 @@
           "total": 3
         },
         "tier": 2,
-        "contextBytes": 80282,
-        "contextTokensEst": 20071,
+        "contextBytes": 80722,
+        "contextTokensEst": 20181,
         "naiveDefects": 2,
         "naiveBlockedByLocalGates": true,
         "wallClockMs": 0,
@@ -4009,8 +4139,8 @@
           "total": 3
         },
         "tier": 2,
-        "contextBytes": 78248,
-        "contextTokensEst": 19562,
+        "contextBytes": 78691,
+        "contextTokensEst": 19673,
         "naiveDefects": 1,
         "naiveBlockedByLocalGates": true,
         "wallClockMs": 0,
@@ -4111,8 +4241,8 @@
           "total": 3
         },
         "tier": 2,
-        "contextBytes": 82001,
-        "contextTokensEst": 20501,
+        "contextBytes": 82450,
+        "contextTokensEst": 20613,
         "naiveDefects": 1,
         "naiveBlockedByLocalGates": true,
         "wallClockMs": 0,
@@ -4145,8 +4275,8 @@
           "total": 3
         },
         "tier": 2,
-        "contextBytes": 71187,
-        "contextTokensEst": 17797,
+        "contextBytes": 71632,
+        "contextTokensEst": 17908,
         "naiveDefects": 1,
         "naiveBlockedByLocalGates": true,
         "wallClockMs": 0,
@@ -4179,8 +4309,8 @@
           "total": 3
         },
         "tier": 2,
-        "contextBytes": 72262,
-        "contextTokensEst": 18066,
+        "contextBytes": 72703,
+        "contextTokensEst": 18176,
         "naiveDefects": 1,
         "naiveBlockedByLocalGates": true,
         "wallClockMs": 0,
@@ -4247,8 +4377,8 @@
           "total": 3
         },
         "tier": 2,
-        "contextBytes": 75532,
-        "contextTokensEst": 18883,
+        "contextBytes": 75978,
+        "contextTokensEst": 18995,
         "naiveDefects": 1,
         "naiveBlockedByLocalGates": true,
         "wallClockMs": 0,
@@ -4315,8 +4445,8 @@
           "total": 3
         },
         "tier": 3,
-        "contextBytes": 83171,
-        "contextTokensEst": 20793,
+        "contextBytes": 83626,
+        "contextTokensEst": 20907,
         "naiveDefects": 3,
         "naiveBlockedByLocalGates": true,
         "wallClockMs": 0,
@@ -4349,8 +4479,8 @@
           "total": 3
         },
         "tier": 2,
-        "contextBytes": 80712,
-        "contextTokensEst": 20178,
+        "contextBytes": 81154,
+        "contextTokensEst": 20289,
         "naiveDefects": 2,
         "naiveBlockedByLocalGates": true,
         "wallClockMs": 0,
@@ -4451,8 +4581,8 @@
           "total": 3
         },
         "tier": 2,
-        "contextBytes": 74142,
-        "contextTokensEst": 18536,
+        "contextBytes": 74583,
+        "contextTokensEst": 18646,
         "naiveDefects": 1,
         "naiveBlockedByLocalGates": true,
         "wallClockMs": 0,

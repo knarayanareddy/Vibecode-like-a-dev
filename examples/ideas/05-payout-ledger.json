@@ -17,8 +17,11 @@
     "regulated": true,
     "pii": true,
     "multiTenant": true,
-    "destructiveWrites": true
+    "destructiveWrites": true,
+    "publicFacing": false,
+    "integrations": false
   },
+  "regulation": ["pci-dss", "soc2"],
   "constraints": {
     "team": 6,
     "weeks": 20,

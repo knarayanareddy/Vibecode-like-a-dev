@@ -5,12 +5,13 @@
   "stage": "mvp",
   "users": { "scale": "small" },
   "traits": ["auth", "persistence", "payments", "notifications"],
-  "risks": { "pii": true, "money": true, "multiTenant": true, "publicFacing": true },
-  "riskWaivers": {
-    "regulation.pci-dss": {
-      "why": "Hosted checkout tokenises all payment methods; the workspace never touches cardholder data.",
+  "risks": { "pii": true, "payments": true, "regulated": false, "multiTenant": true, "destructiveWrites": false, "publicFacing": true, "integrations": false },
+  "riskWaivers": [
+    {
+      "flag": "regulation:pci-dss",
+      "reason": "Hosted checkout tokenises all payment methods; the workspace never touches cardholder data.",
       "expires": "2028-12-31"
     }
-  },
+  ],
   "constraints": { "team": 3, "weeks": 8, "stack": "ruby" }
 }

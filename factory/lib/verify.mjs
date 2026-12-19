@@ -979,6 +979,13 @@ export function verifyPacket(
     warnings.push('test report was supplied without --repo <path>; anchor-to-test execution mapping skipped');
   }
 
+  // Any failing test in the executed report fails verification, even when the
+  // failing test is not linked to a requirement. `ok` and the top-level verdict
+  // must never report a red suite as verified.
+  if (parsedReport && (parsedReport.ok === false || parsedReport.failed > 0)) {
+    errors.push(`test report has ${parsedReport.failed ?? 0} failing test(s) (${parsedReport.format}: ${parsedReport.passed}/${parsedReport.total} cases passed)`);
+  }
+
   // P2.5: Derive exact, honest top-level verdict.
   const ok = errors.length === 0;
   let verdict = 'structurally-valid';

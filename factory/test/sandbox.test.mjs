@@ -302,6 +302,43 @@ test('P0.2 nvm, fnm, volta, asdf ($HOME) and /tmp Node layouts pass 8/8 conforma
   }
 });
 
+test('P0.2 resolveExecutableBindRoots binds only the binary and bin dir, never sibling files in the install prefix', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'vld-bind-prefix-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const versionPrefix = path.join(root, 'v22.1.0');
+  const bin = stageNodeBinary(path.join(versionPrefix, 'bin', 'node'));
+  const siblingDir = path.join(versionPrefix, 'etc');
+  const sibling = path.join(siblingDir, 'vld-prefix-canary.txt');
+  mkdirSync(siblingDir, { recursive: true });
+  writeFileSync(sibling, 'PREFIX_SIBLING_CANARY_SECRET\n', 'utf8');
+
+  // resolveExecutableBindRoots returns real paths; normalize the expectations so
+  // macOS /var -> /private/var does not hide a prefix or sibling grant.
+  const realBin = realpathSync(bin);
+  const realBinDir = path.dirname(realBin);
+  const realVersionPrefix = path.dirname(realBinDir);
+  const realSibling = path.join(realVersionPrefix, 'etc', 'vld-prefix-canary.txt');
+  const roots = resolveExecutableBindRoots(bin);
+  assert.ok(roots.includes(realBinDir), 'bin directory is kept');
+  assert.ok(
+    roots.some((rootPath) => realBin === rootPath || realBin.startsWith(`${rootPath}${path.sep}`)),
+    'executable file is covered by a bind root'
+  );
+  assert.ok(!roots.includes(realVersionPrefix), 'install prefix is not bound whole');
+  assert.ok(
+    !roots.some((rootPath) => realSibling === rootPath || realSibling.startsWith(`${rootPath}${path.sep}`)),
+    'a sibling file under the prefix is not covered by any bind root'
+  );
+
+  // Every sandbox backend derives its read allow-list from these roots (seatbelt
+  // allow rules, linux-ns bind mounts, node-permission --allow-fs-read). If no root
+  // covers the sibling, the sandbox cannot read it; prefix siblings must stay out.
+  assert.ok(
+    !roots.some((rootPath) => rootPath === realSibling || realSibling.startsWith(`${rootPath}${path.sep}`)),
+    'the sibling canary is not readable through any bind root'
+  );
+});
+
 // ---------------------------------------------------------------------------
 // Roadmap P3.2 — brokered model egress for the sandbox.
 // ---------------------------------------------------------------------------
@@ -356,6 +393,28 @@ function brokerRequest({ broker, provider = 'openai', urlPath = '/v1/chat/comple
     req.end(raw);
   });
 }
+
+test('P3.2 model broker rejects non-loopback plain-http provider base URLs before forwarding', () => {
+  for (const baseUrl of ['http://models.example.com/v1', 'http://10.0.0.5:8080/v1']) {
+    assert.throws(
+      () => createModelBroker({
+        mode: 'loopback-port',
+        providers: { openai: { baseUrl, tokenEnv: 'TEST_BROKER_CANARY' } },
+        env: { TEST_BROKER_CANARY: CANARY_KEY }
+      }),
+      (error) => error.code === 'MODEL_ENDPOINT_HTTPS_REQUIRED' && /non-loopback base URL that is not https/.test(error.message)
+    );
+  }
+
+  for (const baseUrl of ['https://models.example.com/v1', 'http://127.0.0.1:11434/v1', 'http://localhost:11434/v1']) {
+    const broker = createModelBroker({
+      mode: 'loopback-port',
+      providers: { openai: { baseUrl, tokenEnv: 'TEST_BROKER_CANARY' } },
+      env: { TEST_BROKER_CANARY: CANARY_KEY }
+    });
+    assert.deepEqual(broker.receiptPolicy().allowedProviders, ['openai']);
+  }
+});
 
 test('P3.2 model broker forwards only allow-listed POSTs, injects the key host-side, and logs redacted digests', async (t) => {
   const upstream = await startFakeUpstream();

@@ -23,6 +23,8 @@ const VERIFICATION_V2_FIELDS = new Set([
   'requireOsSandbox',
   'enforceResourceClaims',
   'sandboxBackend',
+  'repairSandboxReceiptDigest',
+  'repairWorkspaceDigestAfter',
   'commands'
 ]);
 const VERIFIER_CMD_FIELDS = new Set(['id', 'executable', 'args', 'timeoutMs', 'allowChildProcess', 'extraReadPaths']);
@@ -126,6 +128,19 @@ export function validateDeliveryPolicy(policy) {
       }
       if (policy.verification.sandboxBackend !== undefined && !ALLOWED_SANDBOX_BACKENDS.has(policy.verification.sandboxBackend)) {
         errors.push(`delivery policy verification.sandboxBackend must be one of: ${[...ALLOWED_SANDBOX_BACKENDS].join(', ')}`);
+      }
+      const repairFields = ['repairSandboxReceiptDigest', 'repairWorkspaceDigestAfter'];
+      const setRepairFields = repairFields.filter((key) => policy.verification[key] !== undefined);
+      if (setRepairFields.length === 1) {
+        errors.push('delivery policy verification must set repairSandboxReceiptDigest and repairWorkspaceDigestAfter together');
+      }
+      for (const key of repairFields) {
+        if (policy.verification[key] !== undefined && !/^[a-f0-9]{64}$/.test(String(policy.verification[key]))) {
+          errors.push(`delivery policy verification.${key} must be a 64-character lowercase hex digest`);
+        }
+      }
+      if (setRepairFields.length === 2 && policy.verification.requireSandboxReceipt !== true) {
+        errors.push('delivery policy repair receipt fields require verification.requireSandboxReceipt true');
       }
       if (!Array.isArray(policy.verification.commands) || policy.verification.commands.length > 8) {
         errors.push('delivery policy verification.commands must be an array of at most 8 commands');

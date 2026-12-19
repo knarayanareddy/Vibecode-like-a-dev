@@ -10,13 +10,13 @@
  */
 
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { OUTCOME_ARMS, OUTCOME_TASKS, validateOutcomeTasks } from '../evals/tasks/index.mjs';
-import { evaluateWorkspace, materializeWorkspace, runOutcomeHarness, runWorkspaceLocalChecks, writeModelResponseFiles } from '../lib/outcome-eval.mjs';
+import { evaluateWorkspace, materializeWorkspace, runOutcomeHarness, runPostMergeDriftProbes, runWorkspaceLocalChecks, writeModelResponseFiles } from '../lib/outcome-eval.mjs';
 import { buildIndex } from '../lib/indexer.mjs';
 
 // @req REQ-002 — end-to-end multi-arm pipeline and verification loop
@@ -56,8 +56,9 @@ test('outcome task suite has 34 valid tasks across 5 categories and calibrates w
   assert.ok(generic.meanContextTokens < vld.meanContextTokens);
 
   // Structural/anchor drift and gate regressions are caught in vld-packet and missed without it.
-  // The independent evaluator-owned semantic oracle/mutation identity detector
-  // catches the controlled co-mutated drift without misreporting local-test coverage.
+  // The independent evaluator-owned semantic oracle catches the controlled
+  // co-mutated drift without misreporting local-test coverage. Mutation identity
+  // is reported separately as an integrity diagnostic.
   assert.equal(noSpec.driftCatchRate, 0);
   assert.equal(generic.driftCatchRate, 0);
   assert.equal(vld.driftByClass.anchorDrop, 1);
@@ -68,6 +69,26 @@ test('outcome task suite has 34 valid tasks across 5 categories and calibrates w
   assert.equal(vld.driftByClass.semanticWeakenByMutationIdentity, 1, 'the identity detector covers every prescribed semantic mutant');
   assert.ok(report.deltas.vsNoSpec.driftCatchRateDelta > 0.5);
   assert.ok(report.deltas.vsGenericSpec.driftCatchRateDelta > 0.5);
+});
+
+test('mutation identity alone does not count as a caught semantic drift', async (t) => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'vld-outcome-identity-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const task = OUTCOME_TASKS.find((entry) => entry.id === 'gf-06-rate-limiter');
+  materializeWorkspace(task, 'no-spec', root, { index: buildIndex() });
+  for (const [rel, content] of Object.entries(task.reference)) {
+    const file = path.join(root, rel);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, content);
+  }
+  mkdirSync(path.join(root, 'docs'), { recursive: true });
+  writeFileSync(path.join(root, 'docs', 'identity-only.md'), 'baseline\n');
+  const benignTask = { ...task, semanticDrift: { 'docs/identity-only.md': 'mutant\n' } };
+  const drift = await runPostMergeDriftProbes(benignTask, root, { trustedFixture: true });
+  assert.equal(drift.semanticWeakenCaughtByMutationIdentity, true, 'the injected mutant is present');
+  assert.equal(drift.semanticWeakenCaughtByLocalChecks, false, 'no local check fails for a docs-only edit');
+  assert.equal(drift.semanticWeakenCaughtByFunctionalOracle, false, 'the functional oracle still passes');
+  assert.equal(drift.semanticWeakenCaught, false, 'identity alone must not count as caught');
 });
 
 test('workspace checks and hidden oracles are process-isolated, scrub host secrets, and model edits stay bounded', async (t) => {

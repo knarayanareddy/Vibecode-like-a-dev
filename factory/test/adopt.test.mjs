@@ -7,12 +7,16 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { adoptRepo, isRemoteRepo, parseRemoteRepo, writeAdoptedProfile } from '../lib/adopt.mjs';
 import { validateProfile } from '../lib/profile.mjs';
+import { fileURLToPath } from 'node:url';
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
+const CLI = path.join(ROOT, 'factory', 'cli.mjs');
 
 function fixture(files) {
   const root = mkdtempSync(path.join(os.tmpdir(), 'vld-adopt-'));
@@ -218,6 +222,22 @@ test('writing the profile refuses to clobber and rejects an invalid one', (t) =>
 
   const broken = { ...report, profile: { ...report.profile, kind: 'spaceship' } };
   assert.throws(() => writeAdoptedProfile(broken, path.join(repo.root, 'broken.json'), { force: true }), /invalid profile/);
+});
+
+test('adopt --json -o writes the profile before printing the JSON report', (t) => {
+  const repo = fixture(NEXT_APP);
+  t.after(repo.cleanup);
+  const out = path.join(repo.root, 'adopted.json');
+
+  const stdout = execFileSync(process.execPath, [CLI, 'adopt', repo.root, '-o', out, '--json'], { encoding: 'utf8' });
+  const report = JSON.parse(stdout);
+  assert.equal(report.written, out);
+  assert.ok(existsSync(out), '-o must write the profile in --json mode');
+  assert.equal(JSON.parse(readFileSync(out, 'utf8')).name, 'invoice-desk');
+
+  const reportOnly = JSON.parse(execFileSync(process.execPath, [CLI, 'adopt', repo.root, '--json'], { encoding: 'utf8' }));
+  assert.equal(reportOnly.written, undefined);
+  assert.equal(existsSync(path.join(repo.root, 'profile.json')), false, 'plain --json remains a report-only mode');
 });
 
 test('nested manifests are read, and extras in brackets do not truncate the list', (t) => {

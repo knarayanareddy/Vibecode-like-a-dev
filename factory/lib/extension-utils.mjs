@@ -70,15 +70,25 @@ function containedPath(root, candidate) {
 }
 
 /**
- * Canonicalize only the OS-selected temporary-directory anchor. On macOS `/var`
- * can be a system alias for `/private/var`; callers still validate every requested
+ * Canonicalize only the OS-selected temporary-directory anchor and the standard
+ * `/tmp` system alias. On macOS `/var` and `/tmp` can be system aliases for
+ * `/private/var` and `/private/tmp`; callers still validate every requested
  * descendant with lstat, so this never treats a caller-created link as trusted.
  */
 export function canonicalTemporaryPath(value) {
   let resolved = path.resolve(value);
-  const temporary = path.resolve(os.tmpdir());
-  if (containedPath(temporary, resolved)) {
-    try { resolved = path.resolve(realpathSync(temporary), path.relative(temporary, resolved)); } catch {}
+  const anchors = [path.resolve(os.tmpdir())];
+  if (process.platform !== 'win32') {
+    const systemTemp = path.resolve('/tmp');
+    if (!anchors.includes(systemTemp)) anchors.push(systemTemp);
+  }
+  for (const anchor of anchors) {
+    if (!containedPath(anchor, resolved)) continue;
+    try {
+      const realAnchor = path.resolve(realpathSync(anchor));
+      if (realAnchor !== anchor) resolved = path.resolve(realAnchor, path.relative(anchor, resolved));
+    } catch {}
+    break;
   }
   return resolved;
 }

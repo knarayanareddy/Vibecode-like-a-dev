@@ -15,7 +15,10 @@ const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CLI = path.join(ROOT, 'factory', 'cli.mjs');
 const PAIRS = {
   self: { profile: 'profile.json', packet: 'specs' },
-  example: { profile: 'examples/retro-board/profile.json', packet: 'examples/retro-board/spec' }
+  example: { profile: 'examples/retro-board/profile.json', packet: 'examples/retro-board/spec' },
+  caseStudyGo: { profile: 'examples/case-studies/01-fintech-payout-go/profile.json', packet: 'examples/case-studies/01-fintech-payout-go/spec' },
+  caseStudyPython: { profile: 'examples/case-studies/02-clinical-triage-python/profile.json', packet: 'examples/case-studies/02-clinical-triage-python/spec' },
+  caseStudyPolyglot: { profile: 'examples/case-studies/03-polyglot-saas-platform/profile.json', packet: 'examples/case-studies/03-polyglot-saas-platform/spec' }
 };
 
 function regularFiles(root, prefix = '') {

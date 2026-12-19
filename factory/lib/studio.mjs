@@ -64,7 +64,7 @@ ul { padding-left: 1.2rem; } .state { font-weight: 700; } .blocked { color: #b42
 <section aria-labelledby="questions-heading"><h2 id="questions-heading">Profile questions (assisted intake)</h2><p class="muted">Answers are recorded by the Runtime with <code>provenance: user</code>; one answer can unlock dependent questions. Waiving a risk flag or regulation needs a reason and an expiry date.</p>
 <div class="actions"><label>Profile file <input id="profile-file" value="profile.json" autocomplete="off" spellcheck="false"></label><button id="load-questions" type="button">Load questions</button></div>
 <div id="questions" class="grid" aria-live="polite"></div></section>
-<section aria-labelledby="actions-heading"><h2 id="actions-heading">Typed Runtime and Approval actions</h2><p class="muted">Only the Runtime API can evaluate these requests. Approvals require an independent reviewer identity; queueing requires a release-approver or operator identity.</p>
+<section aria-labelledby="actions-heading"><h2 id="actions-heading">Typed Runtime and Approval actions</h2><p class="muted">Only the Runtime API can evaluate these requests. Approvals require an independent reviewer identity; queueing requires a release-approver identity.</p>
 <div class="actions"><label>Package <input id="package-id" autocomplete="off" spellcheck="false"></label><label>Assignee <input id="assignee" value="agent-alpha" autocomplete="off" spellcheck="false"></label><label>Lease ms <input id="lease-ms" inputmode="numeric" value="300000"></label><button id="allocate" type="button" disabled>Allocate package</button><button id="recover" type="button" disabled>Recover expired leases</button></div>
 <div class="actions"><label>Candidate ID <input id="candidate-id" autocomplete="off" spellcheck="false"></label><label>Review note <input id="approval-reason" value="Reviewed against spec.json" autocomplete="off" spellcheck="false"></label><button id="approve" type="button" disabled>Approve candidate</button><button id="queue" type="button" disabled>Queue for merge</button></div>
 </section>
@@ -408,7 +408,7 @@ export function studioCapabilities(actor) {
     recover: ['operator', 'runtime'].includes(actor?.role),
     transition: ['implementer', 'reviewer', 'release-approver', 'operator', 'runtime', 'forge'].includes(actor?.role),
     approve: actor?.role === 'reviewer',
-    queue: ['release-approver', 'operator'].includes(actor?.role),
+    queue: actor?.role === 'release-approver',
     questions: true,
     answer: ['operator', 'reviewer', 'release-approver'].includes(actor?.role),
     pause: ['operator', 'release-approver', 'runtime'].includes(actor?.role),

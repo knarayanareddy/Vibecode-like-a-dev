@@ -22,7 +22,7 @@ Usage
   vld compile <profile.json> -o <dir> [--force] [--advisory] [--packet-dir <label>] [--lean]
                                      strict by default; --advisory permits unwaived warnings with an advisory banner
                                      --packet-dir overrides the directory name embedded in generated commands
-                                     --lean emits AGENTS.md and spec.json only, for a token-budgeted reader
+                                     --lean emits AGENTS.md, spec.json, spec-check.mjs and enforcement files for a token-budgeted reader
   vld ci init [--project <dir>] [--packet <dir>] [--node <version>] [--force]
                                      write the required pull-request check that runs the packet's enforcement
   vld verify <packet-dir> [--repo <path>] [--run] [--report <file>] [--require-report] [--mutation] [--strict] [--require-assertions] [--json]

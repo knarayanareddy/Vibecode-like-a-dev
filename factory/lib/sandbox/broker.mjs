@@ -78,6 +78,30 @@ function joinUpstreamUrl(baseUrl, requestPath) {
   return `${root}${requestPath}`;
 }
 
+/**
+ * The broker injects an API key into every upstream request, so it applies the
+ * same rule as model-client.mjs assertKeyBearingEndpoint: https anywhere, or
+ * plain http only to a loopback host. A non-loopback http base URL would leak
+ * the key on the wire and is rejected at configuration time.
+ */
+function assertBrokerUpstreamEndpoint(providerName, baseUrl) {
+  let url;
+  try {
+    url = new URL(baseUrl);
+  } catch {
+    throw extensionError(`provider "${providerName}" baseUrl is invalid`, 'INVALID_BROKER_CONFIG');
+  }
+  if (!['http:', 'https:'].includes(url.protocol)) {
+    throw extensionError(`provider "${providerName}" baseUrl must use https or loopback http`, 'INVALID_BROKER_CONFIG');
+  }
+  const loopback = ['127.0.0.1', 'localhost', '[::1]', '::1'].includes(url.hostname);
+  if (url.protocol === 'https:' || (url.protocol === 'http:' && loopback)) return;
+  throw extensionError(
+    `refusing to send an API key to a non-loopback base URL that is not https (provider "${providerName}")`,
+    'MODEL_ENDPOINT_HTTPS_REQUIRED'
+  );
+}
+
 function estimateInputTokens(bodyText) {
   return Math.ceil(String(bodyText ?? '').length / 4);
 }
@@ -127,8 +151,10 @@ export function createModelBroker({
     if (!BROKER_PROVIDER_PATHS[name]) {
       throw extensionError(`provider \"${name}\" cannot be brokered`, 'INVALID_BROKER_CONFIG');
     }
+    const baseUrl = String(config.baseUrl ?? '');
+    assertBrokerUpstreamEndpoint(name, baseUrl);
     providerTable.set(name, {
-      baseUrl: String(config.baseUrl ?? ''),
+      baseUrl,
       tokenEnv: config.tokenEnv === undefined ? (DEFAULT_TOKEN_ENV[name] ?? null) : config.tokenEnv,
       headers: { ...(config.headers ?? {}) }
     });

@@ -1,4 +1,4 @@
-# Benchmark Report (v0.20.0)
+# Benchmark Report (v0.21.0)
 
 Every figure in this report is produced directly by the committed, zero-dependency evaluation suite (`npm run eval` and `npm run stress`) and enforced against `README.md` in CI via `node scripts/check-readme-metrics.mjs`.
 
@@ -24,7 +24,7 @@ Every figure in this report is produced directly by the committed, zero-dependen
 | --- | --- | --- | --- | --- | --- |
 | `no-spec` | 0.0% (0.0%–10.2%) | 0.0% (0.0%–3.6%) | 0.0% | 0.0% | 167 |
 | `generic-spec` | 0.0% (0.0%–10.2%) | 0.0% (0.0%–3.6%) | 0.0% | 0.0% | 729 |
-| `vld-packet` | **100.0%** (89.8%–100.0%) | **98.0%** (93.1%–99.5%) | **100.0%** | **94.1%** | 16,552 (full) |
+| `vld-packet` | **100.0%** (89.8%–100.0%) | **98.0%** (93.1%–99.5%) | **100.0%** | **94.1%** | 16,601 (full) |
 
 ### Behavioral Calibration Metrics (Oracle Solvability & Semantic Probes)
 

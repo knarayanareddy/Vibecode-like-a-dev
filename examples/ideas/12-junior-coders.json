@@ -5,7 +5,7 @@
   "stage": "production",
   "users": { "scale": "medium" },
   "traits": ["auth", "persistence"],
-  "risks": { "pii": true, "regulated": true, "publicFacing": true },
+  "risks": { "pii": true, "payments": false, "regulated": true, "multiTenant": false, "destructiveWrites": false, "publicFacing": true, "integrations": false },
   "regulation": ["coppa"],
   "constraints": { "team": 4, "weeks": 10, "stack": "typescript" }
 }

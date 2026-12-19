@@ -10,7 +10,7 @@
  */
 
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -52,6 +52,7 @@ test('the lean arm emits the entry point and the manifest, and no prose document
   assert.ok(lean.files.includes('AGENTS.md'));
   assert.ok(lean.files.includes('spec.json'));
   assert.ok(lean.files.includes('spec-check.mjs'), 'the checker ships, because a lean packet still has to fail');
+  assert.ok(existsSync(path.join(lean.dir, 'enforcement', 'gates.mjs')), 'the runnable gate enforcement ships with a lean packet');
   const prose = lean.files.filter((file) => /^\d\d-.*\.md$/.test(file));
   assert.deepEqual(prose, [], `lean packet must not ship the narrative documents, found ${prose.join(', ')}`);
 });
@@ -104,4 +105,10 @@ test('the context cost is published, with the calibration caveat attached', () =
   );
   const results = path.join(ROOT, 'docs', 'results');
   assert.ok(readdirSync(results).length > 0, 'docs/results is where a live run would be committed');
+});
+
+test('the CLI help lists the files a lean packet ships', () => {
+  const expected = /--lean emits AGENTS\.md, spec\.json, spec-check\.mjs and enforcement files/;
+  assert.match(readFileSync(path.join(ROOT, 'factory', 'cli.mjs'), 'utf8'), expected);
+  assert.match(readFileSync(path.join(ROOT, 'docs', 'CLI.md'), 'utf8'), expected);
 });

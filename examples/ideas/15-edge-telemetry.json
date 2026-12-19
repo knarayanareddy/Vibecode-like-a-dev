@@ -5,6 +5,6 @@
   "stage": "production",
   "users": { "scale": "medium" },
   "traits": ["offline", "webhooks"],
-  "risks": { "destructiveWrites": false },
+  "risks": { "pii": false, "payments": false, "regulated": false, "multiTenant": false, "destructiveWrites": false, "publicFacing": false, "integrations": false },
   "constraints": { "team": 3, "weeks": 8, "stack": "rust" }
 }

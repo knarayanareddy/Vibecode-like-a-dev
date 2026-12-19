@@ -5,7 +5,7 @@
   "stage": "production",
   "users": { "scale": "large" },
   "traits": ["auth", "persistence", "payments", "webhooks"],
-  "risks": { "money": true, "multiTenant": true, "regulated": true, "destructiveWrites": true },
+  "risks": { "pii": false, "payments": true, "regulated": true, "multiTenant": true, "destructiveWrites": true, "publicFacing": false, "integrations": false },
   "regulation": ["sox", "dora"],
   "constraints": { "team": 8, "weeks": 16, "stack": "dotnet" }
 }

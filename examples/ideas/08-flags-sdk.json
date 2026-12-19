@@ -10,7 +10,13 @@
     "persistence"
   ],
   "risks": {
-    "publicFacing": true
+    "pii": false,
+    "payments": false,
+    "regulated": false,
+    "multiTenant": false,
+    "destructiveWrites": false,
+    "publicFacing": true,
+    "integrations": false
   },
   "constraints": {
     "team": 2,

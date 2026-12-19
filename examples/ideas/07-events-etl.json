@@ -12,6 +12,11 @@
   ],
   "risks": {
     "pii": true,
+    "payments": false,
+    "regulated": false,
+    "multiTenant": false,
+    "destructiveWrites": false,
+    "publicFacing": false,
     "integrations": true
   },
   "constraints": {

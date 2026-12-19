@@ -54,6 +54,25 @@ test('exports reject malformed packets and preserve unrelated files on explicit 
   assert.ok(existsSync(path.join(out, '.kiro', 'steering', 'vld-packet.md')));
 });
 
+test('exports accept an empty destination under the macOS /tmp alias and still reject a symlink inside /tmp', { skip: process.platform !== 'darwin' }, (t) => {
+  const suffix = `${process.pid}-${Date.now()}`;
+  const out = path.join('/tmp', `vld-export-tmp-${suffix}`);
+  const linked = path.join('/tmp', `vld-export-tmp-link-${suffix}`);
+  const outside = mkdtempSync(path.join(os.tmpdir(), 'vld-export-tmp-outside-'));
+  t.after(() => {
+    rmSync(out, { recursive: true, force: true });
+    rmSync(linked, { recursive: true, force: true });
+    rmSync(outside, { recursive: true, force: true });
+  });
+
+  const result = exportPacket({ format: 'spec-kit', packetDir: PACKET, outDir: out });
+  assert.ok(result.files.includes('vld-export.json'));
+  assert.ok(existsSync(path.join(out, 'vld-export.json')));
+
+  symlinkSync(outside, linked, 'dir');
+  assert.throws(() => exportPacket({ format: 'spec-kit', packetDir: PACKET, outDir: linked }), /symbolic-link|unsafe/);
+});
+
 test('exports reject a final or intermediate symbolic-link destination', { skip: process.platform === 'win32' }, (t) => {
   const root = mkdtempSync(path.join(os.tmpdir(), 'vld-export-links-'));
   const outside = mkdtempSync(path.join(os.tmpdir(), 'vld-export-outside-'));

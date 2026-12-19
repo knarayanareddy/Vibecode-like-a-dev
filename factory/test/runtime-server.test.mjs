@@ -314,10 +314,11 @@ test('P3.6 candidate_detail serves the Studio candidate page and approve works f
 
   const operatorProof = 'fixture-studio-operator-1';
   const reviewerProof = 'fixture-studio-reviewer-1';
+  const releaseProof = 'fixture-studio-release-1';
   const { server } = createRuntimeServer({
     missionFile: fixture.missionFile,
     projectDir: fixture.project,
-    identities: { [operatorProof]: { role: 'operator', id: 'local-operator' }, [reviewerProof]: { role: 'reviewer', id: 'reviewer-beta' } }
+    identities: { [operatorProof]: { role: 'operator', id: 'local-operator' }, [reviewerProof]: { role: 'reviewer', id: 'reviewer-beta' }, [releaseProof]: { role: 'release-approver', id: 'release-approver-beta' } }
   });
   t.after(() => server.close());
   const address = await listenRuntimeServer(server, { host: '127.0.0.1', port: 0 });
@@ -349,6 +350,14 @@ test('P3.6 candidate_detail serves the Studio candidate page and approve works f
   const denied = await request('p36-0003', 'approve', { packageId: 'api-work', candidateId: submitted.candidate.id, policyFile: 'delivery-policy.json', reason: 'Operator may not self-approve' }, operatorProof);
   assert.equal(denied.status, 400);
   assert.equal(denied.body.error.code, 'RUNTIME_ACTOR_FORBIDDEN');
+
+  // Only a release-approver may queue an approved candidate.
+  const operatorQueue = await request('p36-0004', 'queue', { packageId: 'api-work', candidateId: submitted.candidate.id, policyFile: 'delivery-policy.json', reason: 'Operator may not queue' }, operatorProof);
+  assert.equal(operatorQueue.status, 400);
+  assert.equal(operatorQueue.body.error.code, 'RUNTIME_ACTOR_FORBIDDEN');
+  const releaseQueue = await request('p36-0005', 'queue', { packageId: 'api-work', candidateId: submitted.candidate.id, policyFile: 'delivery-policy.json', reason: 'Ready for governed delivery' }, releaseProof);
+  assert.equal(releaseQueue.status, 200);
+  assert.equal(releaseQueue.body.result.package.state, 'queued');
 });
 
 test('P3.6 kill stops a live agent run and records the run-stop event', async (t) => {

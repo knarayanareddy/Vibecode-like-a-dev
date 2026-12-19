@@ -1310,9 +1310,7 @@
       "enforcement": {
         "runner": "enforcement/gates.mjs",
         "command": "node enforcement/gates.mjs",
-        "files": [
-          "enforcement/contracts/contract.test.ts"
-        ],
+        "files": [],
         "kind": "local",
         "proves": "A machine-readable contract or contract test exists in the repository.",
         "doesNotProve": "The skeleton consumes a recorded fixture; replace the fixture with a real capture, not a mock written from the docs."

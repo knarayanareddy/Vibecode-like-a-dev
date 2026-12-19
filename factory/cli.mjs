@@ -128,7 +128,7 @@ Usage
   vld compile <profile.json> -o <dir> [--force] [--advisory] [--packet-dir <label>] [--lean]
                                      strict by default; --advisory permits unwaived warnings with an advisory banner
                                      --packet-dir overrides the directory name embedded in generated commands
-                                     --lean emits AGENTS.md and spec.json only, for a token-budgeted reader
+                                     --lean emits AGENTS.md, spec.json, spec-check.mjs and enforcement files for a token-budgeted reader
   vld ci init [--project <dir>] [--packet <dir>] [--node <version>] [--force]
                                      write the required pull-request check that runs the packet's enforcement
   vld verify <packet-dir> [--repo <path>] [--run] [--report <file>] [--require-report] [--mutation] [--strict] [--require-assertions] [--json]
@@ -670,8 +670,23 @@ function runAdopt(repoPath) {
     throw error;
   }
 
+  const explicitOut = hasFlag('-o') || hasFlag('--out');
+  const defaultOut = report.remote ? path.resolve(process.cwd(), 'profile.json') : path.join(report.repo, 'profile.json');
+  const out = option('-o', option('--out', defaultOut));
+
   if (hasFlag('--json')) {
-    console.log(JSON.stringify(report, null, 2));
+    if (!explicitOut) {
+      console.log(JSON.stringify(report, null, 2));
+      return;
+    }
+    let written;
+    try {
+      written = writeAdoptedProfile(report, out, { force: hasFlag('--force') });
+    } catch (error) {
+      if (error.code === 'INVALID_PROFILE') fail(error.message);
+      fail(`profile not written: ${error.message}`);
+    }
+    console.log(JSON.stringify({ ...report, written }, null, 2));
     return;
   }
 
@@ -698,8 +713,6 @@ function runAdopt(repoPath) {
   console.log('  only you can answer');
   report.questions.forEach((question, index) => console.log(`  ${index + 1}. ${question}`));
 
-  const defaultOut = report.remote ? path.resolve(process.cwd(), 'profile.json') : path.join(report.repo, 'profile.json');
-  const out = option('-o', option('--out', defaultOut));
   let written;
   try {
     written = writeAdoptedProfile(report, out, { force: hasFlag('--force') });

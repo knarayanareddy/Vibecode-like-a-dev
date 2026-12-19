@@ -10,7 +10,13 @@
     "background-jobs"
   ],
   "risks": {
-    "destructiveWrites": true
+    "pii": false,
+    "payments": false,
+    "regulated": false,
+    "multiTenant": false,
+    "destructiveWrites": true,
+    "publicFacing": false,
+    "integrations": false
   },
   "constraints": {
     "team": 2,

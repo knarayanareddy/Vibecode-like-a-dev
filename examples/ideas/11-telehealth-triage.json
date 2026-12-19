@@ -5,7 +5,7 @@
   "stage": "production",
   "users": { "scale": "medium" },
   "traits": ["auth", "persistence", "ai", "notifications"],
-  "risks": { "pii": true, "regulated": true, "publicFacing": true },
+  "risks": { "pii": true, "payments": false, "regulated": true, "multiTenant": false, "destructiveWrites": false, "publicFacing": true, "integrations": false },
   "regulation": ["hipaa", "eu-ai-act"],
   "constraints": { "team": 5, "weeks": 12, "stack": "python" },
   "rules": [

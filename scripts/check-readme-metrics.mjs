@@ -23,6 +23,10 @@ const stacksCount = readdirSync(path.join(ROOT, 'factory', 'stacks')).filter((f)
 const overlaysCount = REGULATIONS.length;
 const expectedIdeas = JSON.parse(readFileSync(path.join(ROOT, 'examples', 'ideas', 'expected.json'), 'utf8'));
 const ideasCount = Object.keys(expectedIdeas.ideas ?? expectedIdeas).length;
+const routing = JSON.parse(readFileSync(path.join(ROOT, 'factory', 'evals', 'routing-cases.json'), 'utf8'));
+const rulesCorpus = JSON.parse(readFileSync(path.join(ROOT, 'factory', 'evals', 'rules-corpus.json'), 'utf8'));
+const routingCount = routing.cases.length;
+const rulesCount = rulesCorpus.items.length;
 const calibration = JSON.parse(readFileSync(path.join(ROOT, 'docs', 'results', 'calibration-34.json'), 'utf8'));
 const vldSummary = calibration.summary['vld-packet'];
 const driftPct = `${(vldSummary.driftCatchRate * 100).toFixed(1)}%`;
@@ -41,6 +45,8 @@ const requiredFacts = [
   { label: 'regulatory overlay count', needle: `${overlaysCount} regulatory overlays` },
   { label: 'stress-test corpus size', needle: `${ideasCount} product ideas` },
   { label: 'outcome task count', needle: `${OUTCOME_TASKS.length} tasks` },
+  { label: 'routing case count', needle: `${routingCount} routing` },
+  { label: 'custom rule count', needle: `${rulesCount} custom rules` },
   { label: 'drift catch rate', needle: driftPct },
   { label: 'drift 95% CI', needle: `${ciLow}–${ciHigh}` }
 ];

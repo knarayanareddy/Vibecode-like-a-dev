@@ -154,15 +154,15 @@ export function isNodeExecutable(executable) {
 }
 
 /**
- * Compute the minimal read-only directory/file paths that must be preserved in
- * namespace/seatbelt sandboxes so `executable` (and its adjacent `lib`/`share`
- * prefix under `~/.nvm`, `~/.local/share/fnm`, `~/.volta`, `~/.asdf`, `/tmp`,
- * `/root`, or `/run`) remains runnable even after `/home`, `/tmp`, `/root`,
- * `/var/tmp`, and `/run` are masked with fresh tmpfs mounts.
+ * Compute the minimal read-only paths that must be preserved in namespace and
+ * seatbelt sandboxes so `executable` (its binary path, `bin` directory, and any
+ * symlink path used to invoke it) remains runnable even after `/home`, `/tmp`,
+ * `/root`, `/var/tmp`, and `/run` are masked with fresh tmpfs mounts.
  *
- * Never returns a broad container root such as `/`, `/home`, `$HOME`, `/tmp`,
- * `/var/tmp`, `/root`, or `/run`, so sibling host files and credentials remain
- * inaccessible.
+ * An install prefix is never bound whole: sibling files in the same version
+ * prefix (for example `etc/` or `share/`) must stay unreadable. Never returns a
+ * broad container root such as `/`, `/home`, `$HOME`, `/tmp`, `/var/tmp`,
+ * `/root`, or `/run`, so other host files and credentials remain inaccessible.
  */
 export function resolveExecutableBindRoots(executable = process.execPath) {
   if (!executable || typeof executable !== 'string' || !existsSync(executable)) return [];
@@ -186,7 +186,8 @@ export function resolveExecutableBindRoots(executable = process.execPath) {
     homeReal,
     path.resolve(os.tmpdir()),
     safeRealpath(os.tmpdir()),
-    // Never bind manager top-level dirs whole (only the specific version prefix).
+    // Never bind manager top-level dirs or install prefixes whole; only the
+    // binary, its bin directory, and an invocation symlink are bound below.
     path.join(homeReal, '.nvm'),
     path.join(homeReal, '.nvm', 'versions'),
     path.join(homeReal, '.nvm', 'versions', 'node'),
@@ -206,30 +207,23 @@ export function resolveExecutableBindRoots(executable = process.execPath) {
   const roots = new Set();
   const addForBinary = (binPath) => {
     const binDir = path.dirname(binPath);
-    const candidatePrefix = path.basename(binDir) === 'bin' ? path.dirname(binDir) : binDir;
-    if (!forbiddenDirs.has(candidatePrefix)) {
-      roots.add(candidatePrefix);
-    } else if (!forbiddenDirs.has(binDir)) {
-      roots.add(binDir);
-    } else {
-      roots.add(binPath);
-    }
+    if (!forbiddenDirs.has(binDir)) roots.add(binDir);
+    roots.add(binPath);
   };
 
   addForBinary(realExec);
   // If invoked via a symlink (e.g. ~/.volta/bin/node -> ~/.volta/tools/image/node/22.x/bin/node),
-  // preserve the symlink path itself as well as the resolved target prefix.
+  // preserve only that symlink path as well as the resolved binary and bin directory.
   if (absExec !== realExec) {
     try {
-      if (lstatSync(absExec).isSymbolicLink()) {
-        const linkDir = path.dirname(absExec);
-        if (!forbiddenDirs.has(linkDir)) roots.add(linkDir);
-        else roots.add(absExec);
-      }
+      if (lstatSync(absExec).isSymbolicLink()) roots.add(absExec);
     } catch {}
   }
 
-  return [...roots];
+  // Keep the set minimal: a file already visible through a bound bin directory
+  // must not be mounted again as a nested file bind inside a read-only directory.
+  const list = [...roots];
+  return list.filter((candidate) => !list.some((other) => other !== candidate && candidate.startsWith(`${other}${path.sep}`)));
 }
 
 /** Check whether a Node executable sits beneath a directory masked by OS namespace sandboxes. */

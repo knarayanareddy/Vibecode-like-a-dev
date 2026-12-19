@@ -175,7 +175,16 @@ export function submitRuntimeDeliveryCandidate({ missionFile, packageId, candida
         throw extensionError('v2 delivery policy requires an OS-level sandbox receipt (oci, bwrap, linux-ns or darwin-seatbelt)', 'SANDBOX_RECEIPT_INSUFFICIENT');
       }
       const currentTree = workspaceTreeDigest(workspace.worktree);
-      if (currentTree !== sbx.workspaceDigestAfter) {
+      const repairedReceiptDigest = policy.policy.verification.repairSandboxReceiptDigest;
+      const repairedWorkspaceDigest = policy.policy.verification.repairWorkspaceDigestAfter;
+      if (repairedReceiptDigest || repairedWorkspaceDigest) {
+        if (!repairedReceiptDigest || !repairedWorkspaceDigest) {
+          throw extensionError('repaired delivery policy must bind both the repair receipt digest and repaired workspace digest', 'SANDBOX_RECEIPT_REQUIRED');
+        }
+        if (currentTree !== repairedWorkspaceDigest) {
+          throw extensionError('candidate workspace tree was modified outside the attested repair sandbox run', 'SANDBOX_RECEIPT_MISMATCH');
+        }
+      } else if (currentTree !== sbx.workspaceDigestAfter) {
         throw extensionError('candidate workspace tree was modified outside the attested sandbox run', 'SANDBOX_RECEIPT_MISMATCH');
       }
     }

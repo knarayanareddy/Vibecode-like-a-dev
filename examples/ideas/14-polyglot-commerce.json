@@ -5,7 +5,7 @@
   "stage": "production",
   "users": { "scale": "large" },
   "traits": ["auth", "persistence", "payments", "webhooks", "search", "i18n"],
-  "risks": { "pii": true, "money": true, "multiTenant": true, "regulated": true, "publicFacing": true },
+  "risks": { "pii": true, "payments": true, "regulated": true, "multiTenant": true, "destructiveWrites": false, "publicFacing": true, "integrations": false },
   "regulation": ["pci-dss", "gdpr"],
   "constraints": {
     "team": 10,

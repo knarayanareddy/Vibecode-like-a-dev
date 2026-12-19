@@ -5,6 +5,6 @@
   "stage": "production",
   "users": { "scale": "medium" },
   "traits": ["ai", "auth", "webhooks", "persistence"],
-  "risks": { "pii": true, "destructiveWrites": true },
+  "risks": { "pii": true, "payments": false, "regulated": false, "multiTenant": false, "destructiveWrites": true, "publicFacing": false, "integrations": false },
   "constraints": { "team": 4, "weeks": 10, "stack": "go" }
 }

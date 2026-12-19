@@ -289,6 +289,32 @@ test('quota calculation works', () => {
   assert.equal(passJson.verdict, 'executed-verified');
   assert.ok(passJson.requirementVerdicts.filter((r) => r.verify === 'automated').every((r) => r.status === 'executed-passed'));
 
+  // 4b. A failing test with no requirement anchor must still fail verification,
+  // even while every anchored requirement passes.
+  writeFileSync(
+    path.join(dir, 'tests', 'calc.test.mjs'),
+    `import assert from 'node:assert/strict';
+import test from 'node:test';
+import { computeQuota } from '../src/calc.mjs';
+
+${anchorsComment}
+test('quota calculation works', () => {
+  assert.equal(computeQuota(5, 4, 3), 17);
+});
+test('extra unanchored test fails', () => {
+  assert.equal(1, 2);
+});
+`
+  );
+  const unanchoredFailRun = spawnSync(process.execPath, [CLI, 'verify', path.join(dir, 'specs'), '--repo', dir, '--run', '--json'], { encoding: 'utf8' });
+  assert.equal(unanchoredFailRun.status, 1, unanchoredFailRun.stderr || unanchoredFailRun.stdout);
+  const unanchoredFailJson = JSON.parse(unanchoredFailRun.stdout);
+  assert.equal(unanchoredFailJson.ok, false);
+  assert.equal(unanchoredFailJson.verdict, 'failed');
+  assert.equal(unanchoredFailJson.execution.ok, false);
+  assert.equal(unanchoredFailJson.execution.failed, 1);
+  assert.ok(unanchoredFailJson.errors.some((error) => /failing test/i.test(error)), JSON.stringify(unanchoredFailJson.errors));
+
   // 5. Offline `--report` parsers: JUnit XML, Vitest/Jest JSON, and Go `go test -json`!
   const junit = parseTestReport(
     '<testsuite tests="3"><testcase name="quota calculation works" file="tests/calc.test.mjs" time="0.01"/><testcase name="t_skip" file="tests/s.py"><skipped message="wip"/></testcase><testcase name="t_fail" file="tests/f.py"><failure message="boom"/></testcase></testsuite>'

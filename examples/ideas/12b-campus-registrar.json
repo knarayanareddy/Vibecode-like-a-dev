@@ -5,7 +5,7 @@
   "stage": "production",
   "users": { "scale": "medium" },
   "traits": ["auth", "persistence", "search"],
-  "risks": { "pii": true, "multiTenant": true, "regulated": true },
+  "risks": { "pii": true, "payments": false, "regulated": true, "multiTenant": true, "destructiveWrites": false, "publicFacing": false, "integrations": false },
   "regulation": ["ferpa"],
   "constraints": { "team": 6, "weeks": 14, "stack": "java" }
 }

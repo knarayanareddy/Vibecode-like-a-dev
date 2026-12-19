@@ -7,12 +7,21 @@ import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
-import { studioContentSecurityPolicy, studioDashboardScript, studioHtml } from '../lib/studio.mjs';
+import { studioCapabilities, studioContentSecurityPolicy, studioDashboardScript, studioHtml } from '../lib/studio.mjs';
 
 const require = createRequire(import.meta.url);
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const CLI = path.join(ROOT, 'factory', 'cli.mjs');
 const extension = require(path.join(ROOT, 'factory', 'studio', 'vscode', 'extension.cjs'));
+
+test('Studio exposes queue only for release-approver identities', () => {
+  assert.equal(studioCapabilities({ role: 'release-approver', id: 'ra' }).queue, true);
+  assert.equal(studioCapabilities({ role: 'operator', id: 'op' }).queue, false);
+  assert.equal(studioCapabilities({ role: 'reviewer', id: 'rv' }).queue, false);
+  const html = studioHtml({ nonce: 'fixture-nonce', token: 'fixture-token' });
+  assert.match(html, /queueing requires a release-approver identity/);
+  assert.doesNotMatch(html, /release-approver or operator identity/);
+});
 
 test('M6 public CLI exposes Studio with clean usage failure rather than attempting a local command', () => {
   const result = spawnSync(process.execPath, [CLI, 'studio', 'serve'], { encoding: 'utf8' });

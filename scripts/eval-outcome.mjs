@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Multi-arm outcome evaluation harness across 24 software-engineering tasks.
+ * Multi-arm outcome evaluation harness across 34 software-engineering tasks.
  *
  * Compares three arms on identical starter repositories:
  *   1. `no-spec`      ticket paragraph only

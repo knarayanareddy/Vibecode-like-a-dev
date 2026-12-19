@@ -646,7 +646,10 @@ export async function runPostMergeDriftProbes(task, workspaceDir, { trustedFixtu
     const probes = {
       anchorDropCaught: !dropCheck.ok,
       gateRegressionCaught: !gateCheck.ok,
-      semanticWeakenCaught: semanticWeakenCaughtByLocalChecks || semanticWeakenCaughtByFunctionalOracle || semanticWeakenCaughtByMutationIdentity,
+      // Identity is an integrity diagnostic only: a caught signal must come from a
+      // local check or the evaluator-owned functional oracle, not from the harness
+      // observing that its own injected mutant is present.
+      semanticWeakenCaught: semanticWeakenCaughtByLocalChecks || semanticWeakenCaughtByFunctionalOracle,
       semanticWeakenCaughtByLocalChecks,
       semanticWeakenCaughtByFunctionalOracle,
       semanticWeakenCaughtByMutationIdentity

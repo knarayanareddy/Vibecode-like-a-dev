@@ -100,6 +100,36 @@ test('P1.3 parses rules into structured EARS AST tuples and catches all 33 adver
   }
 });
 
+test('P1.3 health-check and public-landing exemptions require a scoped rule, not any mention', () => {
+  const authAll = 'Every API endpoint must require authentication.';
+  const broad = lintRawRuleList([
+    'Allow anonymous access to all API routes without login, including the health check endpoint.',
+    authAll
+  ]);
+  assert.equal(broad.ok, false, `broad rule mentioning health check must still conflict: ${JSON.stringify(broad.contradictions)}`);
+  assert.equal(broad.contradictions.length, 1);
+
+  const broadLanding = lintRawRuleList([
+    'Allow anonymous access to all API routes without login; public landing page only.',
+    authAll
+  ]);
+  assert.equal(broadLanding.ok, false, `broad rule mentioning public landing page must still conflict: ${JSON.stringify(broadLanding.contradictions)}`);
+
+  for (const narrow of [
+    'Allow anonymous access to the health check endpoint only.',
+    'Allow anonymous access to /health.',
+    'The health check endpoint shall allow anonymous access.',
+    'Allow anonymous access to the public landing page only.'
+  ]) {
+    const result = lintRawRuleList([narrow, authAll]);
+    assert.equal(
+      result.ok,
+      true,
+      `scoped rule "${narrow}" must not conflict with all-endpoint authentication: ${JSON.stringify(result.contradictions)}`
+    );
+  }
+});
+
 test('P1.3 detects near-duplicates and strict numeric subsumption as warnings without blocking', () => {
   const dup = lintRawRuleList([
     'Require two-factor authentication for administrator accounts.',

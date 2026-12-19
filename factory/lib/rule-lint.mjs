@@ -143,6 +143,23 @@ const NEGATION_RE = /\b(?:shall\s+not|shall\s+never|must\s+not|must\s+never|may\
 
 const CARVEOUT_RE = /\b(?:except|unless|excluding|other\s+than|subject\s+to|where\s+no\s+legal\s+hold|save\s+for|non[- ](?:financial|audit|ledger|regulated)|outside\s+of|after\s+(?:retention|expiry|7\s+years))\b/i;
 
+const PUBLIC_ENDPOINT_RE = /\bhealth[\s-]+check(?:\s+endpoint)?\b|\bhealth\s+endpoint\b|\/health\b|\bpublic\s+landing\s+page\b/i;
+
+/** True when a rule grants anonymous access to health/public-page endpoints only, not broadly. */
+function isScopedPublicAnonymousRule(text) {
+  if (!PUBLIC_ENDPOINT_RE.test(text)) return false;
+  const universalScope =
+    /\b(?:all|every|each|any)\s+(?:api\s+)?(?:endpoints?|routes?|requests?|calls?|actions?|users?|operations?|queries?)\b/i.test(text) ||
+    /\b(?:including|includes|as\s+well\s+as|plus)\b[^.]{0,60}(?:health[\s-]+check|\/health|public\s+landing\s+page)\b/i.test(text);
+  if (universalScope) return false;
+  return (
+    /\b(?:only|solely|just)\b/i.test(text) ||
+    /\b(?:allow|permit|accept|support|serve)s?\s+(?:anonymous|unauthenticated|guest|public|passwordless\s+guest)\s+(?:access\s+)?(?:to\s+)?(?:the\s+)?(?:health[\s-]+check(?:\s+endpoint)?|health\s+endpoint|\/health|public\s+landing\s+page)\b/i.test(text) ||
+    /(?:health[\s-]+check(?:\s+endpoint)?|health\s+endpoint|\/health|public\s+landing\s+page)\b[^.]{0,60}\b(?:shall|must|may|can|is|are)\b[^.]{0,30}\b(?:allow|permit|accept|support|serve)\w*\s+(?:anonymous|unauthenticated|guest|public)\b/i.test(text) ||
+    /\b(?:anonymous|unauthenticated|guest|public)\s+(?:access|requests?|calls?|reads?|writes?)\b[^.]{0,30}\b(?:to|for|on)\s+(?:the\s+)?(?:health[\s-]+check(?:\s+endpoint)?|health\s+endpoint|\/health|public\s+landing\s+page)\b/i.test(text)
+  );
+}
+
 const STOP_WORDS = new Set([
   'the', 'a', 'an', 'and', 'or', 'to', 'of', 'in', 'on', 'for', 'with', 'by', 'at', 'from', 'as', 'is', 'are', 'be',
   'been', 'being', 'that', 'this', 'all', 'any', 'every', 'each', 'shall', 'must', 'should', 'will', 'can', 'may',
@@ -339,7 +356,7 @@ export function parseRuleAst(req) {
     allowsAnonymousAll:
       !/\b(?:never|must\s+not|shall\s+not|do\s+not|cannot|forbid|prohibit)\s+(?:allow|permit|accept|support|serve)\b/i.test(coreText) &&
       /\b(?:(?:allow|permit|accept|support|serve)s?\s+(?:anonymous|unauthenticated|guest|public|passwordless\s+guest)\s+(?:access|requests?|calls?|users?|reads?|writes?)|accessible\s+without\s+(?:authentication|login|signing\s+in|an?\s+account)|no\s+(?:authentication|login|account)\s+(?:is\s+)?required)\b/i.test(coreText) &&
-      !/\b(?:health\s+check|\/health|public\s+landing\s+page\s+only)\b/i.test(coreText),
+      !isScopedPublicAnonymousRule(coreText),
     requiresAuthAll:
       /\b(?:(?:every|all|each)\s+(?:api\s+)?(?:endpoint|route|request|call|action|user|operation)s?\s+(?:must|shall|requires?)\s+(?:require\s+)?(?:authentication|authenticated|mfa|two[- ]factor|2fa|signed[- ]in|valid\s+(?:jwt|bearer|session|token))|(?:reject|deny|block|forbid|never\s+allow)s?\s+(?:all\s+|any\s+)?(?:anonymous|unauthenticated|guest)\s+(?:access|requests?|calls?|users?)|authentication\s+(?:is\s+)?required\s+for\s+(?:all|every))\b/i.test(coreText),
     requiresPlaintext:

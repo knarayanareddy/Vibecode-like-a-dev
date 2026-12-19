@@ -472,6 +472,16 @@ test('2.7 vld build compiles, executes in sandbox, self-repairs from repair brie
   assert.equal(live.packages[0].repairsUsed, 1);
   assert.equal(live.packages[0].verificationOutcome, 'passed');
   assert.ok(existsSync(path.join(proj.root, live.reportFile)));
+
+  // A repaired candidate keeps the receipt gate and binds the repair receipt.
+  const repairedPolicyRel = path.join('.vld', 'build', live.missionId, `delivery-policy-${live.packages[0].packageId}.json`);
+  assert.ok(existsSync(path.join(proj.root, repairedPolicyRel)), 'repair must bind a repaired delivery policy');
+  const repairedPolicy = JSON.parse(readFileSync(path.join(proj.root, repairedPolicyRel), 'utf8'));
+  assert.equal(repairedPolicy.verification.requireSandboxReceipt, true);
+  assert.match(repairedPolicy.verification.repairSandboxReceiptDigest, /^[a-f0-9]{64}$/);
+  assert.match(repairedPolicy.verification.repairWorkspaceDigestAfter, /^[a-f0-9]{64}$/);
+  assert.ok(live.packages[0].repairSandboxReceiptDigests.includes(repairedPolicy.verification.repairSandboxReceiptDigest));
+  assert.equal(live.packages[0].sandboxReceiptDigest, repairedPolicy.verification.repairSandboxReceiptDigest);
 });
 
 // --- P3.4 Smarter packages + repair (roadmap) -------------------------------------------

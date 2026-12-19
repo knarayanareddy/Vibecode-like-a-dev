@@ -15,9 +15,14 @@
   ],
   "risks": {
     "pii": true,
+    "payments": false,
     "regulated": true,
+    "multiTenant": false,
+    "destructiveWrites": false,
+    "publicFacing": false,
     "integrations": true
   },
+  "regulation": ["hipaa"],
   "constraints": {
     "team": 4,
     "weeks": 16,

@@ -54,7 +54,7 @@ All numbers are reproduced offline by `npm run eval` and `npm run stress` and ve
 | Suite | Scope | Measured Result |
 | --- | --- | --- |
 | Stress corpus | **18 product ideas** + 30 adversarial profiles | **18/18 verified & byte-identical**, 0 findings |
-| Practice & routing evals | 36 primitives · 30 routing · 40 custom rules | **100.0% recall@1** · **96.8% routing F1** · **96.1% rules F1** |
+| Practice & routing evals | 36 primitives · 77 routing · 50 custom rules | **100.0% recall@1** · **96.8% routing F1** · **96.1% rules F1** |
 | Outcome harness (calibration) | **34 tasks** × 3 arms (102 workspaces) | **98.0%** drift catch (95% CI **93.1%–99.5%**), **100.0%** naive patches gated |
 | Context budget | Full packet vs `--lean` | ~16.6k tokens full; use `--lean` for low-token loops |
 

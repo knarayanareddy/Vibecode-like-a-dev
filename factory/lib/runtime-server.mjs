@@ -407,8 +407,8 @@ function dispatch({ request, actor, missionFile, projectDir, close }) {
     }
     case 'queue': {
       closedParams(params, new Set(['packageId', 'candidateId', 'policyFile', 'reason']), 'queue');
-      if (!['release-approver', 'operator'].includes(actor.role)) {
-        throw extensionError('only a release-approver or operator identity may queue an approved candidate', 'RUNTIME_ACTOR_FORBIDDEN');
+      if (actor.role !== 'release-approver') {
+        throw extensionError('only a release-approver identity may queue an approved candidate', 'RUNTIME_ACTOR_FORBIDDEN');
       }
       if (!ID_PATTERN.test(String(params.packageId ?? '')) || !ID_PATTERN.test(String(params.candidateId ?? ''))) {
         throw extensionError('queue requires valid packageId and candidateId', 'INVALID_RUNTIME_REQUEST');

@@ -18,7 +18,7 @@
  *      write a canonical `build-report.json` with a tamper-evident digest.
  */
 
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { executeAgentAdapter } from './agent-adapters.mjs';
@@ -440,7 +440,16 @@ export async function runBuild({
 
     let repairOutcome = null;
     let latestSandboxAfterDigest = agentRunRes.agentRun?.sandbox?.workspaceDigestAfter ?? null;
-    const repairBriefPath = path.join(worktree, '.vld-repair-brief.md');
+    let latestRepairReceipt = null;
+    // Keep the host-generated repair brief under the rank-0 ignored `.vld`
+    // directory so it cannot enter receipt workspace digests or git commits.
+    const repairBriefDir = path.join(worktree, '.vld');
+    const repairBriefRel = '.vld/repair-brief.md';
+    const repairBriefPath = path.join(worktree, repairBriefRel);
+    const cleanupRepairBrief = () => {
+      if (existsSync(repairBriefPath)) rmSync(repairBriefPath, { force: true });
+      try { rmdirSync(repairBriefDir); } catch {}
+    };
 
     if (adapter !== 'fake') {
       const pkgReqs = (spec.requirements ?? []).filter((r) => pkg.requirements.includes(r.id));
@@ -472,6 +481,7 @@ export async function runBuild({
             return { ...limits, durationMs: Math.min(Number.isSafeInteger(limits.durationMs) ? limits.durationMs : cap, cap) };
           };
           const treeBefore = worktreeSnapshotTree(worktree);
+          mkdirSync(repairBriefDir, { recursive: true });
           writeFileSync(repairBriefPath, prompt, 'utf8');
           try {
             if (adapter === 'sandboxed-agent') {
@@ -493,7 +503,7 @@ export async function runBuild({
                   environment: {
                     ...agentPolicy.environment,
                     VLD_REPAIR_ATTEMPT: String(attempt),
-                    VLD_REPAIR_BRIEF: '.vld-repair-brief.md'
+                    VLD_REPAIR_BRIEF: repairBriefRel
                   }
                 }
               });
@@ -515,6 +525,7 @@ export async function runBuild({
               }
               const diffSinceLastAttempt = captureRepairDelta(worktree, treeBefore, repairBriefPath);
               latestSandboxAfterDigest = workspaceTreeDigest(worktree);
+              latestRepairReceipt = execution.sandboxReceipt;
               return {
                 sandboxReceipt: execution.sandboxReceipt,
                 receiptDigest: execution.sandboxReceipt.receiptDigest,
@@ -541,12 +552,13 @@ export async function runBuild({
                 VLD_PACKAGE_ID: pkg.id,
                 VLD_REQUIREMENT_IDS: pkg.requirements.join(','),
                 VLD_REPAIR_ATTEMPT: String(attempt),
-                VLD_REPAIR_BRIEF: '.vld-repair-brief.md'
+                VLD_REPAIR_BRIEF: repairBriefRel
               },
               limits: boundedLimits(agentPolicy.limits)
             });
             const diffSinceLastAttempt = captureRepairDelta(worktree, treeBefore, repairBriefPath);
             latestSandboxAfterDigest = workspaceTreeDigest(worktree);
+            latestRepairReceipt = run.receipt;
             return {
               sandboxReceipt: run.receipt,
               receiptDigest: run.receipt.receiptDigest,
@@ -554,12 +566,12 @@ export async function runBuild({
               diffSinceLastAttempt
             };
           } finally {
-            if (existsSync(repairBriefPath)) rmSync(repairBriefPath, { force: true });
+            cleanupRepairBrief();
           }
         }
       });
 
-      if (existsSync(repairBriefPath)) rmSync(repairBriefPath, { force: true });
+      cleanupRepairBrief();
 
       if (!repairOutcome.ok) {
         return {
@@ -603,14 +615,22 @@ export async function runBuild({
     const candidateSha = git(worktree, ['rev-parse', '--verify', 'HEAD^{commit}']);
 
     // If a repair attempt updated the workspace after the initial agentRun receipt,
-    // use a delivery policy keyed to the repair-verified workspace while retaining
-    // every repair sandboxReceiptDigest in the build report.
+    // keep the receipt gate on and bind the repaired policy to the last repair
+    // sandbox receipt digest and the workspace digest that receipt attested.
     let activeDeliveryRel = deliveryPolicyRel;
     if (repairOutcome && repairOutcome.repairsUsed > 0 && latestSandboxAfterDigest !== agentRunRes.agentRun.sandbox?.workspaceDigestAfter) {
+      if (!latestRepairReceipt?.receiptDigest || !latestRepairReceipt?.workspaceDigestAfter) {
+        throw extensionError(`work package "${pkg.id}" repair run has no reusable sandbox receipt`, 'SANDBOX_RECEIPT_REQUIRED');
+      }
       const repairedPolicy = {
         ...deliveryPolicy,
         id: `${deliveryPolicy.id}-repaired`,
-        verification: { ...deliveryPolicy.verification, requireSandboxReceipt: false }
+        verification: {
+          ...deliveryPolicy.verification,
+          requireSandboxReceipt: true,
+          repairSandboxReceiptDigest: latestRepairReceipt.receiptDigest,
+          repairWorkspaceDigestAfter: latestRepairReceipt.workspaceDigestAfter
+        }
       };
       activeDeliveryRel = path.join(policyDirRel, `delivery-policy-${pkg.id}.json`);
       writeJsonAtomic(path.join(project, activeDeliveryRel), repairedPolicy);
@@ -644,7 +664,10 @@ export async function runBuild({
         agentRunId: agentRunRes.agentRun.id,
         sandboxBackend: agentRunRes.agentRun.sandbox?.backend ?? (adapter === 'fake' ? 'fake' : null),
         confinementClass: agentRunRes.agentRun.sandbox?.confinementClass ?? null,
-        sandboxReceiptDigest: agentRunRes.agentRun.sandbox?.receiptDigest ?? null,
+        sandboxReceiptDigest: activeDeliveryRel === deliveryPolicyRel
+          ? (agentRunRes.agentRun.sandbox?.receiptDigest ?? null)
+          : (latestRepairReceipt?.receiptDigest ?? null),
+        repairSandboxReceiptDigests: [...new Set((repairOutcome?.ledger ?? []).map((entry) => entry.sandboxReceiptDigest).filter(Boolean))],
         repairOutcome: repairOutcome?.outcome ?? 'not-needed',
         repairsUsed: repairOutcome?.repairsUsed ?? 0,
         repairLedgerDigest: repairOutcome?.ledgerDigest ?? null,
