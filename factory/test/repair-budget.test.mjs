@@ -39,17 +39,20 @@ test('repair budget: the per-attempt signal aborts once the remaining budget ela
     budgetMs: 120,
     verify: async () => failing,
     repair: async ({ signal }) => {
-      const started = Date.now();
+      const started = performance.now();
       await new Promise((resolve) => {
         if (signal.aborted) resolve();
         signal.addEventListener('abort', resolve, { once: true });
         setTimeout(resolve, 5_000).unref();
       });
-      abortedAfterMs = Date.now() - started;
+      abortedAfterMs = performance.now() - started;
+      // Let the clock pass the deadline before returning, independent of timer jitter.
+      await sleep(10);
       return {};
     }
   });
   assert.ok(abortedAfterMs !== null && abortedAfterMs < 2_000, `signal aborted at the budget deadline (${abortedAfterMs}ms)`);
+  assert.ok(abortedAfterMs >= 100, `signal did not abort before the budget elapsed (${abortedAfterMs}ms)`);
   assert.equal(result.outcome, 'budget-exhausted');
 });
 

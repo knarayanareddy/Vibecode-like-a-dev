@@ -30,7 +30,9 @@ function mustNotMatch(value, pattern, message) {
 test('CI pins every third-party action, has read-only permissions and keeps one aggregate required check', () => {
   const ci = read('.github', 'workflows', 'ci.yml');
   const live = read('.github', 'workflows', 'live-agent-benchmark.yml');
-  const refs = [...actionReferences(ci), ...actionReferences(live)];
+  const action = read('.github', 'actions', 'spec-check', 'action.yml');
+  const template = read('factory', 'templates', 'drift-workflow.yml');
+  const refs = [...actionReferences(ci), ...actionReferences(live), ...actionReferences(action), ...actionReferences(template)];
   assert.ok(refs.length >= 3);
   for (const ref of refs) {
     const [, revision] = ref.split('@');
@@ -64,6 +66,12 @@ test('CI separates deterministic evaluations/stress work and validates the porta
   mustNotMatch(ci, /--runner cmd|--unsafe-command/);
   mustMatch(ci, /secret-history:[\s\S]*?fetch-depth: 0[\s\S]*?gitleaks\/gitleaks-action@[a-f0-9]{40}[\s\S]*?GITLEAKS_CONFIG: factory\/gates\/gitleaks\.toml/);
   mustNotMatch(ci, /actions\/[\w-]+@v\d/);
+  for (const file of ['.github/actions/spec-check/action.yml', 'factory/templates/drift-workflow.yml', 'factory/cli.mjs', 'factory/lib/emit/docs.mjs']) {
+    mustNotMatch(read(...file.split('/')), /actions\/[\w-]+@(?![a-f0-9]{40})/, `${file} must pin every action to a full commit SHA`);
+  }
+  for (const file of ['specs/05-verification.md', 'examples/retro-board/spec/05-verification.md', 'examples/case-studies/01-fintech-payout-go/spec/05-verification.md', 'examples/case-studies/02-clinical-triage-python/spec/05-verification.md', 'examples/case-studies/03-polyglot-saas-platform/spec/05-verification.md']) {
+    mustNotMatch(read(...file.split('/')), /actions\/[\w-]+@v\d/, `${file} must pin every action to a full commit SHA`);
+  }
   mustMatch(ci, /^  dependency-review:\n    name: Dependency review\n    if: \$\{\{ github\.event_name == 'pull_request' \}\}[\s\S]*?actions\/dependency-review-action@[a-f0-9]{40}[\s\S]*?fail-on-severity: moderate[\s\S]*?fail-on-scopes: runtime/m);
 });
 
