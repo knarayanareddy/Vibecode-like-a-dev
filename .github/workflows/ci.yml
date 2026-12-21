@@ -343,6 +343,23 @@ jobs:
         working-directory: factory/integrations/acp-v1
         run: npm test
 
+  dependency-review:
+    name: Dependency review
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    # Bound each deterministic job; action SHA upgrades are reviewed in CONTRIBUTING.md.
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Reviews dependency changes in the lockfiles (factory/integrations/acp-v1)
+      # against the base branch. It needs the dependency graph and only runs on PRs.
+      - name: Review lockfile dependency changes
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
+        with:
+          fail-on-severity: moderate
+          fail-on-scopes: runtime
+
   evaluations:
     name: Evaluation — ${{ matrix.label }}
     runs-on: ubuntu-latest
@@ -483,7 +500,7 @@ jobs:
   check:
     name: check
     if: ${{ always() }}
-    needs: [minimum-node, core, secret-history, node-22-minimum, integration, packed-distribution, acp-v1-bridge, evaluations, stress, portable-smoke, container-baseline]
+    needs: [minimum-node, core, secret-history, node-22-minimum, integration, packed-distribution, acp-v1-bridge, dependency-review, evaluations, stress, portable-smoke, container-baseline]
     runs-on: ubuntu-latest
     # Bound each deterministic job; action SHA upgrades are reviewed in CONTRIBUTING.md.
     timeout-minutes: 5
@@ -497,6 +514,7 @@ jobs:
           INTEGRATION: ${{ needs.integration.result }}
           PACKED_DISTRIBUTION: ${{ needs.packed-distribution.result }}
           ACP: ${{ needs.acp-v1-bridge.result }}
+          DEPENDENCY_REVIEW: ${{ needs.dependency-review.result }}
           EVALUATIONS: ${{ needs.evaluations.result }}
           STRESS: ${{ needs.stress.result }}
           PORTABLE: ${{ needs.portable-smoke.result }}
@@ -509,6 +527,9 @@ jobs:
           test "$INTEGRATION" = success
           test "$PACKED_DISTRIBUTION" = success
           test "$ACP" = success
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            test "$DEPENDENCY_REVIEW" = success
+          fi
           test "$EVALUATIONS" = success
           test "$STRESS" = success
           test "$PORTABLE" = success
