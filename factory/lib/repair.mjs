@@ -272,8 +272,10 @@ export async function runRepairLoop({
     throw extensionError('budgetMs must be a positive finite number', 'INVALID_REPAIR_CONFIG');
   }
 
-  const startedMs = Date.now();
-  const elapsed = () => Math.max(0, Date.now() - startedMs);
+  // Use the monotonic clock that setTimeout uses, so the elapsed check cannot
+  // land 1ms before the budget timer fires due to Date.now() truncation.
+  const startedMs = performance.now();
+  const elapsed = () => Math.max(0, performance.now() - startedMs);
   const ledger = [];
   // Package cost ceiling (roadmap P3.4): agent-run receipts (initial run plus
   // every repair attempt) accumulate against the package budget.
