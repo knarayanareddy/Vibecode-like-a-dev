@@ -21,6 +21,7 @@
       "flag": "regulated",
       "why": "Regulated domains (healthcare, minors, student records, cardholder scope, privacy laws, financial reporting, ICT resilience, high-risk AI) require tier 3 rigor and regime-specific overlays.",
       "cues": [
+        { "id": "plain-language-regulated", "pattern": "\\b(?:(?:kid|child|children|pupil)(?:'s|s'|s)?\\s+(?:allerg\\w*|medication|medical|health)|allerg(?:y|ies)[^.]{0,40}?(?:after[- ]school|nursery|school)|after[- ]school\\s+club)\\b" },
         {
           "id": "healthcare-phi",
           "pattern": "\\b(?:hipaa|protected\\s+health\\s+information|phi|telehealth|telemedicine|clinical\\s+(?:notes?|records?|intake|triage|visits?|workflows?|trials?|charts?)|patient\\s+(?:records?|charts?|intake|visits?|portals?|triage|data|scheduling)|electronic\\s+health\\s+records?|ehr|emr|prescriptions?|therapy\\s+(?:appointments?|sessions?|notes?)|mental\\s+health\\s+(?:records?|clinics?|notes?)|medical\\s+(?:records?|devices?|history|triage|billing|imaging|diagnostics?)|hl7|fhir|eu\\s+clinics?|hospital\\s+(?:patients?|wards?|records?))\\b"
@@ -47,6 +48,7 @@
       "flag": "payments",
       "why": "Moving, charging, holding or reconciling money requires idempotent writes, integer minor units, reconciliation and tier-exempt rigor.",
       "cues": [
+        { "id": "plain-language-payments", "pattern": "\\b(?:pay(?:s|ing)?\\s+(?:a\\s+|the\\s+|my\\s+|their\\s+)?(?:deposits?|dues|fees?|invoices?|monthly|online|by\\s+card)|(?:take|takes|accept|accepts)\\s+(?:card\\s+)?(?:payments?|deposits?))\\b" },
         {
           "id": "psp-and-cards",
           "pattern": "\\b(?:stripe|adyen|braintree|paypal|checkout\\.com|plaid\\s+transfer|square\\s+payments?|credit\\s+cards?|debit\\s+cards?|payment\\s+cards?|cardholder\\s+data|raw\\s+card\\s+numbers?|card\\s+(?:charges?|payments?|captures?|vaults?|tokeni[sz]ation)|payment\\s+intents?|chargebacks?|apple\\s+pay|google\\s+pay)\\b"
@@ -61,6 +63,7 @@
       "flag": "pii",
       "why": "Collecting or storing personal identifiers triggers data-lifecycle, retention, deletion, access-control and log-redaction obligations.",
       "cues": [
+        { "id": "plain-language-pii", "pattern": "\\b(?:text(?:s)?\\s+reminders?|(?:customers?|members?|clients?|parents?|users?|people)\\s+(?:to\\s+)?(?:sign[- ]?up|register|book)\\b[^.]{0,40}?\\b(?:online|email|phone|appointments?)|with\\s+their\\s+(?:email|phone)|(?:book|booking)\\s+appointments?)\\b" },
         {
           "id": "direct-identifiers",
           "pattern": "\\b(?:personal\\s+(?:data|information|identifiers?)|personally\\s+identifiable|pii|social\\s+security\\s+numbers?|ssns?|tax\\s+id|passport\\s+(?:numbers?|scans?)|driver'?s?\\s+licen[cs]es?|national\\s+id|government\\s+id|dates?\\s+of\\s+birth|birthdates?|home\\s+addresses?|shipping\\s+addresses?|mailing\\s+addresses?|billing\\s+addresses?|phone\\s+numbers?|mobile\\s+numbers?|sms\\s+reminders?|email\\s+addresses?|parent(?:al)?\\s+emails?|approve\\s+with\\s+email|gps\\s+(?:locations?|coordinates?|tracks?)|precise\\s+geolocation|ip\\s+addresses?\\s+and\\s+device|biometric\\s+(?:data|templates?|scans?)|selfie\\s+verification|kyc\\s+(?:documents?|verification))\\b"
@@ -103,6 +106,7 @@
       "flag": "publicFacing",
       "why": "Internet-exposed surfaces reachable by unauthenticated or self-serve callers require rate limiting, abuse controls and strict boundary validation.",
       "cues": [
+        { "id": "plain-language-publicfacing", "pattern": "\\b(?:(?:customers?|people|anyone|clients?)\\s+(?:to\\s+|can\\s+)?(?:book|order|buy|pay|sign[- ]?up)[^.]{0,40}?online|sell(?:ing)?\\s+[^.]{0,40}?online|book\\s+appointments\\s+online)\\b" },
         {
           "id": "public-internet",
           "pattern": "\\b(?:public[-\\s]?facing|public\\s+(?:marketplace|directory|portal|website|web\\s+app|api|endpoints?|storefront|forum|leaderboard|feed|booking\\s+page|status\\s+page|rest\\s+api|graphql\\s+api)|open\\s+(?:self[-\\s]?serve\\s+)?(?:registration|sign[-\\s]?up|signup)|self[-\\s]?serve\\s+(?:sign[-\\s]?up|signup|onboarding|checkout)|anonymous\\s+(?:visitors?|users?|submissions?|uploads?|comments?|browsing)|unauthenticated\\s+(?:users?|visitors?|callers?|requests?)|internet[-\\s]?facing|anyone\\s+on\\s+the\\s+(?:web|internet)|consumer\\s+(?:mobile\\s+|web\\s+)?(?:app|marketplace|social|storefront)|patient\\s+portal|customer\\s+portal|kids?\\s+aged?\\s*(?:[3-9]|1[0-2])\\s+build\\s+clubs?|chat\\s+with\\s+(?:friends|strangers|other\\s+users))\\b"

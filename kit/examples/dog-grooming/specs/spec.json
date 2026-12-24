@@ -1,0 +1,623 @@
+{
+  "version": 2,
+  "project": {
+    "name": "Paws & Calendar",
+    "idea": "I run a dog grooming salon. I want customers to book appointments online and pay a deposit, get text reminders, and I want to see my day's schedule on my phone. Right now I use a paper diary and people forget to turn up.",
+    "owner": "Sam (salon owner, example)",
+    "level": "critical"
+  },
+  "flags": {
+    "money": {
+      "answer": "yes",
+      "answeredBy": "owner",
+      "note": ""
+    },
+    "personalData": {
+      "answer": "yes",
+      "answeredBy": "owner",
+      "note": ""
+    },
+    "sensitiveData": {
+      "answer": "no",
+      "answeredBy": "owner",
+      "note": ""
+    },
+    "accounts": {
+      "answer": "yes",
+      "answeredBy": "owner",
+      "note": ""
+    },
+    "publicAccess": {
+      "answer": "yes",
+      "answeredBy": "owner",
+      "note": ""
+    },
+    "messaging": {
+      "answer": "yes",
+      "answeredBy": "owner",
+      "note": ""
+    },
+    "files": {
+      "answer": "no",
+      "answeredBy": "owner",
+      "note": ""
+    },
+    "ai": {
+      "answer": "no",
+      "answeredBy": "owner",
+      "note": ""
+    },
+    "multiOrg": {
+      "answer": "no",
+      "answeredBy": "owner",
+      "note": ""
+    },
+    "irreversible": {
+      "answer": "yes",
+      "answeredBy": "owner",
+      "note": ""
+    }
+  },
+  "requirements": [
+    {
+      "id": "BASE-1",
+      "title": "A new person can run it",
+      "statement": "The project shall start and run its tests from a fresh copy using only the written instructions.",
+      "acceptance": [
+        {
+          "id": "BASE-1.1",
+          "kind": "success",
+          "given": "a fresh copy and the example settings file",
+          "when": "the documented commands are run",
+          "then": "the app starts and the tests run"
+        },
+        {
+          "id": "BASE-1.2",
+          "kind": "failure",
+          "given": "a required setting is missing",
+          "when": "the app starts",
+          "then": "it stops and names the missing setting without printing any secret value"
+        }
+      ],
+      "source": "pack",
+      "priority": "must",
+      "inThisApp": "The whole web app and its settings file."
+    },
+    {
+      "id": "BASE-2",
+      "title": "Bad input and failures are handled",
+      "statement": "The system shall validate input on the trusted side and fail visibly without losing or half-saving work.",
+      "acceptance": [
+        {
+          "id": "BASE-2.1",
+          "kind": "failure",
+          "given": "invalid input sent directly to the server or core logic",
+          "when": "it is processed",
+          "then": "it is rejected and nothing is saved"
+        },
+        {
+          "id": "BASE-2.2",
+          "kind": "failure",
+          "given": "a service or storage the action depends on is down",
+          "when": "a person performs the action",
+          "then": "they see a plain-language message with a way to retry and no partial record remains"
+        }
+      ],
+      "source": "pack",
+      "priority": "must",
+      "inThisApp": "Booking form, payment start, diary actions."
+    },
+    {
+      "id": "BASE-3",
+      "title": "Usable by everyone",
+      "statement": "The main journey shall work by keyboard and screen reader, on a small phone screen.",
+      "acceptance": [
+        {
+          "id": "BASE-3.1",
+          "kind": "success",
+          "given": "a 360px wide screen and keyboard only",
+          "when": "the main journey is completed",
+          "then": "every control is reachable, labelled and visibly focused with no sideways scrolling"
+        },
+        {
+          "id": "BASE-3.2",
+          "kind": "failure",
+          "given": "a form with a mistake",
+          "when": "it is submitted",
+          "then": "the error is announced, tied to its field and not shown by colour alone"
+        }
+      ],
+      "source": "pack",
+      "priority": "must",
+      "inThisApp": "Booking flow and the Today screen."
+    },
+    {
+      "id": "PAY-1",
+      "title": "Card details never touch our system",
+      "statement": "The system shall take payment only through a hosted or embedded form from an established payment provider.",
+      "acceptance": [
+        {
+          "id": "PAY-1.1",
+          "kind": "success",
+          "given": "a person pays",
+          "when": "they enter card details",
+          "then": "the details go only to the payment provider and are never received, logged or stored by us"
+        },
+        {
+          "id": "PAY-1.2",
+          "kind": "failure",
+          "given": "a browser claims a payment succeeded",
+          "when": "the provider has not confirmed it to the server",
+          "then": "nothing is treated as paid"
+        }
+      ],
+      "source": "pack",
+      "priority": "must",
+      "inThisApp": "Deposit step uses the provider hosted checkout page."
+    },
+    {
+      "id": "PAY-2",
+      "title": "No double charges",
+      "statement": "The system shall apply each payment event exactly once and calculate amounts on the server.",
+      "acceptance": [
+        {
+          "id": "PAY-2.1",
+          "kind": "failure",
+          "given": "the same payment notification arrives twice",
+          "when": "it is processed",
+          "then": "the money is recorded once"
+        },
+        {
+          "id": "PAY-2.2",
+          "kind": "failure",
+          "given": "a request with a changed price",
+          "when": "payment is started",
+          "then": "the server uses its own price"
+        },
+        {
+          "id": "PAY-2.3",
+          "kind": "failure",
+          "given": "a notification with a missing or wrong signature",
+          "when": "it arrives",
+          "then": "it is rejected and logged"
+        }
+      ],
+      "source": "pack",
+      "priority": "must",
+      "inThisApp": "Deposit of £10 set on the server; payment webhook."
+    },
+    {
+      "id": "PAY-3",
+      "title": "Refunds and cancellations are defined",
+      "statement": "The system shall follow a written refund and cancellation rule and show it before payment.",
+      "acceptance": [
+        {
+          "id": "PAY-3.1",
+          "kind": "success",
+          "given": "a person is about to pay",
+          "when": "they view the payment step",
+          "then": "the amount, currency and refund rule are visible"
+        },
+        {
+          "id": "PAY-3.2",
+          "kind": "failure",
+          "given": "a refund that was already made",
+          "when": "it is requested again",
+          "then": "no second refund is sent"
+        }
+      ],
+      "source": "pack",
+      "priority": "must",
+      "inThisApp": "Refund rule shown on the deposit step; Cancel booking action."
+    },
+    {
+      "id": "DATA-1",
+      "title": "Collect little, say why",
+      "statement": "The system shall collect only the listed personal fields and explain their use where they are collected.",
+      "acceptance": [
+        {
+          "id": "DATA-1.1",
+          "kind": "success",
+          "given": "a form asking for personal details",
+          "when": "it is shown",
+          "then": "each field is needed for a named feature and a privacy notice is one tap away"
+        },
+        {
+          "id": "DATA-1.2",
+          "kind": "failure",
+          "given": "an error or a log entry",
+          "when": "it is written",
+          "then": "it contains no names, contact details or message contents"
+        }
+      ],
+      "source": "pack",
+      "priority": "must",
+      "inThisApp": "Customer name, mobile number, dog name. Nothing else."
+    },
+    {
+      "id": "DATA-2",
+      "title": "People can get and delete their data",
+      "statement": "The system shall let the owner export and delete one person's data, keeping only what the law requires.",
+      "acceptance": [
+        {
+          "id": "DATA-2.1",
+          "kind": "success",
+          "given": "a person asks for their data or its deletion",
+          "when": "the owner runs that action",
+          "then": "the data is exported or removed and the result is confirmed"
+        },
+        {
+          "id": "DATA-2.2",
+          "kind": "failure",
+          "given": "someone other than the owner or that person",
+          "when": "they attempt export or deletion",
+          "then": "it is refused"
+        }
+      ],
+      "source": "pack",
+      "priority": "must",
+      "inThisApp": "Owner-only Customer screen: Export and Delete."
+    },
+    {
+      "id": "AUTH-1",
+      "title": "Proven sign-in",
+      "statement": "The system shall use an established sign-in service or library, with expiring sessions and sign-out.",
+      "acceptance": [
+        {
+          "id": "AUTH-1.1",
+          "kind": "failure",
+          "given": "repeated wrong sign-in attempts",
+          "when": "the limit is passed",
+          "then": "further attempts are slowed or blocked without revealing whether the account exists"
+        },
+        {
+          "id": "AUTH-1.2",
+          "kind": "failure",
+          "given": "a signed-out or expired session",
+          "when": "a protected action is attempted",
+          "then": "it is refused"
+        }
+      ],
+      "source": "pack",
+      "priority": "must",
+      "inThisApp": "Only Sam signs in (emailed link). Customers do not have accounts."
+    },
+    {
+      "id": "AUTH-2",
+      "title": "Permissions are checked on the server",
+      "statement": "The system shall deny every protected action unless the server confirms this person may do it to this record.",
+      "acceptance": [
+        {
+          "id": "AUTH-2.1",
+          "kind": "failure",
+          "given": "a signed-in person",
+          "when": "they request someone else's record by changing an identifier",
+          "then": "it is refused"
+        },
+        {
+          "id": "AUTH-2.2",
+          "kind": "failure",
+          "given": "a person without the owner role",
+          "when": "they call an owner action directly",
+          "then": "it is refused"
+        }
+      ],
+      "source": "pack",
+      "priority": "must",
+      "inThisApp": "Today, Week, Customer and Settings are owner-only; a booking link token opens one booking only."
+    },
+    {
+      "id": "PUB-1",
+      "title": "Protected against abuse",
+      "statement": "The system shall limit how often public actions can be repeated and use encrypted connections only.",
+      "acceptance": [
+        {
+          "id": "PUB-1.1",
+          "kind": "failure",
+          "given": "a burst of repeated requests from one source",
+          "when": "the limit is passed",
+          "then": "extra requests are refused and normal use by others continues"
+        },
+        {
+          "id": "PUB-1.2",
+          "kind": "failure",
+          "given": "text containing code or markup",
+          "when": "it is later displayed",
+          "then": "it appears as plain text and does not run"
+        }
+      ],
+      "source": "pack",
+      "priority": "must",
+      "inThisApp": "Public booking pages and the slot search."
+    },
+    {
+      "id": "MSG-1",
+      "title": "The right message, once, with consent",
+      "statement": "The system shall send each message once, only to people who agreed to it, and let them stop.",
+      "acceptance": [
+        {
+          "id": "MSG-1.1",
+          "kind": "failure",
+          "given": "the sending job runs twice",
+          "when": "the same event is processed",
+          "then": "one message is sent"
+        },
+        {
+          "id": "MSG-1.2",
+          "kind": "failure",
+          "given": "a person who opted out, or a cancelled event",
+          "when": "sending time arrives",
+          "then": "nothing is sent"
+        },
+        {
+          "id": "MSG-1.3",
+          "kind": "failure",
+          "given": "the message provider fails",
+          "when": "a message is due",
+          "then": "it is retried a limited number of times and the owner can see the failure"
+        }
+      ],
+      "source": "pack",
+      "priority": "must",
+      "inThisApp": "Booking confirmation and the day-before reminder by SMS."
+    },
+    {
+      "id": "SAFE-1",
+      "title": "Mistakes can be undone",
+      "statement": "The system shall confirm destructive actions, keep a recoverable copy and take backups that have been restored at least once.",
+      "acceptance": [
+        {
+          "id": "SAFE-1.1",
+          "kind": "success",
+          "given": "something was cancelled or deleted by mistake",
+          "when": "the owner restores it within the recovery period",
+          "then": "it returns intact"
+        },
+        {
+          "id": "SAFE-1.2",
+          "kind": "success",
+          "given": "a backup",
+          "when": "it is restored into an empty environment",
+          "then": "the records are readable"
+        },
+        {
+          "id": "SAFE-1.3",
+          "kind": "failure",
+          "given": "a destructive action",
+          "when": "it is started by accident and not confirmed",
+          "then": "nothing is deleted or cancelled"
+        }
+      ],
+      "source": "pack",
+      "priority": "must",
+      "inThisApp": "Cancelled bookings are kept 30 days and can be restored."
+    },
+    {
+      "id": "REQ-1",
+      "source": "product",
+      "priority": "must",
+      "title": "Book a free slot",
+      "statement": "The system shall let a customer choose a service and a free time and book it without creating an account.",
+      "acceptance": [
+        {
+          "id": "REQ-1.1",
+          "kind": "success",
+          "given": "a free 60 minute slot inside opening hours",
+          "when": "a customer gives name, mobile and dog name and pays the deposit",
+          "then": "the booking is confirmed and appears in the diary"
+        },
+        {
+          "id": "REQ-1.2",
+          "kind": "failure",
+          "given": "two customers choose the same slot",
+          "when": "both try to pay",
+          "then": "only one gets the slot and the other is told before any money is taken"
+        },
+        {
+          "id": "REQ-1.3",
+          "kind": "failure",
+          "given": "a time outside opening hours or in the past",
+          "when": "a booking request is sent for it",
+          "then": "it is refused"
+        }
+      ]
+    },
+    {
+      "id": "REQ-2",
+      "source": "product",
+      "priority": "must",
+      "title": "Deposit holds the slot",
+      "statement": "The system shall hold a slot for 15 minutes while the deposit is paid.",
+      "acceptance": [
+        {
+          "id": "REQ-2.1",
+          "kind": "failure",
+          "given": "a held slot with no confirmed payment",
+          "when": "15 minutes pass",
+          "then": "the slot is free again"
+        },
+        {
+          "id": "REQ-2.2",
+          "kind": "failure",
+          "given": "a payment confirmed after the hold ended and the slot was taken",
+          "when": "the confirmation arrives",
+          "then": "the deposit is refunded in full and the customer is told"
+        }
+      ]
+    },
+    {
+      "id": "REQ-3",
+      "source": "product",
+      "priority": "must",
+      "title": "Cancellation rule",
+      "statement": "The system shall refund the deposit for cancellations at least 48 hours ahead and keep it otherwise.",
+      "acceptance": [
+        {
+          "id": "REQ-3.1",
+          "kind": "success",
+          "given": "a booking 72 hours away",
+          "when": "the customer cancels from their link",
+          "then": "the slot is freed and the deposit refunded"
+        },
+        {
+          "id": "REQ-3.2",
+          "kind": "failure",
+          "given": "a booking 24 hours away",
+          "when": "the customer cancels from their link",
+          "then": "the slot is freed and the deposit is kept, as shown before they confirm"
+        }
+      ]
+    },
+    {
+      "id": "REQ-4",
+      "source": "product",
+      "priority": "must",
+      "title": "Today on the phone",
+      "statement": "The system shall show the owner today's bookings in time order in the salon's time zone.",
+      "acceptance": [
+        {
+          "id": "REQ-4.1",
+          "kind": "success",
+          "given": "three bookings today",
+          "when": "the owner opens Today",
+          "then": "each shows time, dog, service, customer and a tap-to-call number"
+        },
+        {
+          "id": "REQ-4.2",
+          "kind": "failure",
+          "given": "the day the clocks change",
+          "when": "the owner opens Today",
+          "then": "times match the salon wall clock"
+        }
+      ]
+    },
+    {
+      "id": "REQ-5",
+      "source": "product",
+      "priority": "must",
+      "title": "Owner adds phone bookings",
+      "statement": "The system shall let the owner add, move and block time, using the same no-overlap rule.",
+      "acceptance": [
+        {
+          "id": "REQ-5.1",
+          "kind": "success",
+          "given": "a phone caller",
+          "when": "the owner adds a booking without a deposit",
+          "then": "it takes the slot and gets a reminder"
+        },
+        {
+          "id": "REQ-5.2",
+          "kind": "failure",
+          "given": "a time that overlaps another booking",
+          "when": "the owner tries to save it",
+          "then": "it is refused and the clash is shown"
+        }
+      ]
+    },
+    {
+      "id": "REQ-6",
+      "source": "product",
+      "priority": "must",
+      "title": "Day-before reminder",
+      "statement": "The system shall text a reminder at 10:00 salon time the day before each confirmed booking.",
+      "acceptance": [
+        {
+          "id": "REQ-6.1",
+          "kind": "success",
+          "given": "a confirmed booking tomorrow",
+          "when": "10:00 arrives",
+          "then": "one text gives date, time and the cancel link"
+        },
+        {
+          "id": "REQ-6.2",
+          "kind": "failure",
+          "given": "a booking moved after it was made",
+          "when": "the reminder is sent",
+          "then": "it states the new time only"
+        }
+      ]
+    }
+  ],
+  "tasks": [
+    {
+      "id": "T1",
+      "title": "Walking skeleton, deployed",
+      "requirements": [
+        "BASE-1",
+        "BASE-3"
+      ],
+      "demo": "A live web address showing the booking page on your phone"
+    },
+    {
+      "id": "T2",
+      "title": "Sign in and the diary",
+      "requirements": [
+        "AUTH-1",
+        "AUTH-2",
+        "REQ-4",
+        "REQ-5"
+      ],
+      "demo": "You sign in, add a phone booking and see it on Today"
+    },
+    {
+      "id": "T3",
+      "title": "Customer booking without money",
+      "requirements": [
+        "BASE-2",
+        "DATA-1",
+        "PUB-1",
+        "REQ-1"
+      ],
+      "demo": "A friend books a slot; nobody else can take it"
+    },
+    {
+      "id": "T4",
+      "title": "Deposits in test mode",
+      "requirements": [
+        "PAY-1",
+        "PAY-2",
+        "PAY-3",
+        "REQ-2",
+        "REQ-3"
+      ],
+      "demo": "Pay with a test card, then cancel and see the refund"
+    },
+    {
+      "id": "T5",
+      "title": "Text messages",
+      "requirements": [
+        "MSG-1",
+        "REQ-6"
+      ],
+      "demo": "You receive a confirmation and reminder"
+    },
+    {
+      "id": "T6",
+      "title": "Undo, export, backup",
+      "requirements": [
+        "DATA-2",
+        "SAFE-1"
+      ],
+      "demo": "Restore a cancelled booking; export one customer"
+    }
+  ],
+  "openQuestions": [
+    {
+      "question": "Should the deposit come off the final price?",
+      "blocking": false,
+      "default": "Yes",
+      "answer": ""
+    },
+    {
+      "question": "Check with an accountant how deposits are recorded for tax",
+      "blocking": false,
+      "default": "Treat as part payment",
+      "answer": ""
+    }
+  ],
+  "waivers": [],
+  "approval": {
+    "by": "Sam (example)",
+    "fingerprint": "18a5e7058e85af"
+  }
+}

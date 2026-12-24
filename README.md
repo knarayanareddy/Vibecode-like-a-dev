@@ -2,6 +2,8 @@
 
 Turn a one-paragraph product idea or an existing repository into a deterministic, executable specification packet (`specs/`) enforced in CI — and optionally executed inside an OS-confined autonomous build and review loop.
 
+> **New here, or not a developer?** Start in [`kit/`](kit/README.md).
+
 - **Zero runtime dependencies** · Requires **Node.js 22 or newer** (`.nvmrc` pinned).
 - **Polyglot & compliance-ready:** **36 primitives**, **10 language stacks** (`typescript`, `javascript`, `python`, `go`, `rust`, `java`, `kotlin`, `csharp`, `ruby`, `php`), and **10 regulatory overlays** (`gdpr`, `hipaa`, `ccpa`, `pci-dss`, `soc2`, `coppa`, `ferpa`, `sox`, `dora`, `eu-ai-act`).
 - **Deterministic compiler:** identical `profile.json` inputs compile byte-for-byte identical EARS requirements (`spec.json`), custom business rules (`REQ-C01…`), design docs (`--lean` available for minimal prompt tokens), drift guards (`spec-check.mjs`), and CI gates (`enforcement/gates.mjs`).

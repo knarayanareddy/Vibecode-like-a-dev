@@ -310,7 +310,7 @@ if (REPORT) {
     console.error(`\n✗ cannot read test report ${REPORT}: ${error.message}\n`);
     process.exit(2);
   }
-  if (execReport.passed.size === 0) {
+  if (execReport.passed.size === 0 && !execReport.fileLineOutcomes.some((o) => o.status === 'passed')) {
     notices.push(`${REPORT} contains no passing test; every done or required requirement will be reported as unproven`);
   }
 } else if (REQUIRE_REPORT) {
@@ -447,7 +447,7 @@ const EMPTY_BODY =
 // The check is now structural: read the argument list, and call it vacuous when
 // every argument is a literal, or when it compares a name against itself. That
 // covers node:assert, chai, assert.* and expect().<matcher> in one rule.
-const LITERAL_ONLY = /^(?:true|false|null|undefined|-?\d+(?:\.\d+)?|['"`][^'"`]*['"`])$/;
+const LITERAL_ONLY = /^(?:true|false|null|undefined|-?\d+(?:\.\d+)?(?:\s*[-+*/%]\s*-?\d+(?:\.\d+)?)*|['"`][^'"`]*['"`])$/;
 
 /** The text between the parenthesis at openIndex and its match, quote-aware. */
 function balancedArguments(text, openIndex) {
