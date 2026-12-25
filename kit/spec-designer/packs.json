@@ -1,0 +1,199 @@
+{
+  "version": 3,
+  "about": "The single source of truth for risk questions, safety requirements and engineering disciplines. The checker and the prompt file both read it.",
+  "baseline": {
+    "all": [
+      { "id": "BASE-1", "title": "A new person can run it", "statement": "The project shall install and run its tests from a fresh copy using only the written instructions.", "acceptance": [
+        { "id": "BASE-1.1", "kind": "success", "verify": "manual", "given": "a fresh copy and the example settings file", "when": "the documented commands are run", "then": "the product starts and the tests run" },
+        { "id": "BASE-1.2", "kind": "failure", "given": "a required setting is missing", "when": "the product starts", "then": "it stops and names the missing setting without printing any secret value" }
+      ] },
+      { "id": "BASE-2", "title": "Bad input and outages are handled", "statement": "The system shall validate input on the trusted side and fail visibly without losing or half-saving work.", "acceptance": [
+        { "id": "BASE-2.1", "kind": "failure", "given": "invalid input sent directly to the core logic, bypassing any screen", "when": "it is processed", "then": "it is rejected and nothing is saved" },
+        { "id": "BASE-2.2", "kind": "failure", "given": "a service or storage the action depends on is down", "when": "the action is performed", "then": "a plain-language message offers a way to retry and no partial record remains" }
+      ] }
+    ],
+    "ui": [
+      { "id": "BASE-3", "title": "Usable by everyone", "statement": "The main journey shall work by keyboard and screen reader on a small screen.", "acceptance": [
+        { "id": "BASE-3.1", "kind": "success", "verify": "manual", "given": "a 360px wide screen, keyboard only and a screen reader", "when": "the main journey is completed", "then": "every control is reachable, labelled and visibly focused with no sideways scrolling" },
+        { "id": "BASE-3.2", "kind": "failure", "given": "a form with a mistake", "when": "it is submitted", "then": "the error is announced, tied to its field and not shown by colour alone" }
+      ] }
+    ],
+    "headless": [
+      { "id": "BASE-4", "title": "Explains itself without a screen", "statement": "The system shall document each command or endpoint and return errors a caller can act on.", "acceptance": [
+        { "id": "BASE-4.1", "kind": "success", "given": "a new user of the command or interface", "when": "they ask for help or read the reference", "then": "every action, input and result is listed with an example" },
+        { "id": "BASE-4.2", "kind": "failure", "given": "a wrong or incomplete request", "when": "it is made", "then": "a non-success status and a message naming the problem are returned" }
+      ] }
+    ]
+  },
+  "flags": [
+    { "key": "money", "title": "Money", "level": "critical",
+      "question": "Will people pay, get refunds, or will money be tracked (deposits, dues, tips, subscriptions)?",
+      "cues": "\\b(pay(s|ing|ment|ments)?|paid|deposits?|dues|fees?|checkout|cards?|stripe|paypal|subscri\\w+|invoices?|refunds?|donat\\w*|tips?|sell(s|ing)?|buy(s|ing)?|orders?|shop|prices?|charg(e|es|ing)|billing|wallet|payouts?|money|expenses?|budget)\\b",
+      "requirements": [
+        { "id": "PAY-1", "title": "Card details never touch our system", "statement": "The system shall take payment only through a hosted or embedded form from an established payment provider.", "acceptance": [
+          { "id": "PAY-1.1", "kind": "success", "given": "a person pays", "when": "they enter card details", "then": "the details go only to the payment provider and are never received, logged or stored by us" },
+          { "id": "PAY-1.2", "kind": "failure", "given": "a browser claims a payment succeeded", "when": "the provider has not confirmed it to the server", "then": "nothing is treated as paid" }
+        ] },
+        { "id": "PAY-2", "title": "Money is recorded exactly once", "statement": "The system shall apply each payment event exactly once and calculate amounts on the server.", "acceptance": [
+          { "id": "PAY-2.1", "kind": "failure", "given": "the same payment notification arrives twice", "when": "it is processed", "then": "the money is recorded once" },
+          { "id": "PAY-2.2", "kind": "failure", "given": "a request with a changed price", "when": "payment is started", "then": "the server uses its own price" },
+          { "id": "PAY-2.3", "kind": "failure", "given": "a payment notification with a missing or wrong signature", "when": "it arrives", "then": "it is rejected and logged" }
+        ] },
+        { "id": "PAY-3", "title": "Refunds and cancellations are defined", "statement": "The system shall follow a written refund and cancellation rule and show it before payment.", "acceptance": [
+          { "id": "PAY-3.1", "kind": "success", "given": "a person is about to pay", "when": "they view the payment step", "then": "the amount, currency and refund rule are visible" },
+          { "id": "PAY-3.2", "kind": "failure", "given": "a refund that was already made", "when": "it is requested again", "then": "no second refund is sent" }
+        ] }
+      ] },
+    { "key": "personalData", "title": "Personal information", "level": "careful",
+      "question": "Will you keep anything that identifies a person (name, email, phone, address, photo, location)?",
+      "cues": "\\b(names?|e-?mails?|phone|sms|texts?|address(es)?|customers?|clients?|members?|sign[- ]?up|register|profiles?|accounts?|book(s|ing|ings)?|appointments?|contacts?|parents?|students?|patients?|employees?|staff|guests?|tenants?|volunteers?|rsvp|neighbou?rs?|my|people|folks|kids?|location)\\b",
+      "requirements": [
+        { "id": "DATA-1", "title": "Collect little, say why", "statement": "The system shall collect only the listed personal fields and explain their use where they are collected.", "acceptance": [
+          { "id": "DATA-1.1", "kind": "success", "given": "a form asking for personal details", "when": "it is shown", "then": "each field is needed for a named feature and a privacy notice is one step away" },
+          { "id": "DATA-1.2", "kind": "failure", "given": "an error or log entry", "when": "it is written", "then": "it contains no names, contact details or message contents" }
+        ] },
+        { "id": "DATA-2", "title": "People can get and delete their data", "statement": "The system shall export and delete one person's data on request, keeping only what the law requires.", "acceptance": [
+          { "id": "DATA-2.1", "kind": "success", "given": "a person asks for their data or its deletion", "when": "the permitted person runs that action", "then": "the data is exported or removed and the result is confirmed" },
+          { "id": "DATA-2.2", "kind": "failure", "given": "someone who is neither the owner nor that person", "when": "they attempt export or deletion", "then": "it is refused" }
+        ] }
+      ] },
+    { "key": "sensitiveData", "title": "Sensitive information or children", "level": "critical",
+      "question": "Does it involve children, health (including allergies or medication), biometrics, government ID, or private matters such as religion or sexuality?",
+      "cues": "\\b(child(ren)?('s)?|kids?('s)?|minors?|pupils?|school|nursery|after-school|allerg\\w*|health|medical|medicines?|medications?|insulin|doses?|glucose|diabet\\w*|diagnos\\w*|therap\\w*|patients?|clinic|symptoms?|disabilit\\w*|pregnan\\w*|mental|passport|social security|biometric|fingerprints?|religio\\w*|sexual\\w*)\\b",
+      "requirements": [
+        { "id": "SENS-1", "title": "Only named roles see sensitive data", "statement": "The system shall restrict sensitive records to named roles, encrypt them in transit and at rest, and record who viewed or changed them.", "acceptance": [
+          { "id": "SENS-1.1", "kind": "success", "given": "an allowed role", "when": "they open a sensitive record", "then": "it is shown and the access is recorded" },
+          { "id": "SENS-1.2", "kind": "failure", "given": "any other person, including a signed-in one", "when": "they request the record by its address or identifier", "then": "nothing about it is revealed" }
+        ] },
+        { "id": "SENS-2", "title": "Consent comes first", "statement": "The system shall record consent (from a parent or guardian for a child) before storing sensitive data, and delete it on a written schedule.", "acceptance": [
+          { "id": "SENS-2.1", "kind": "failure", "given": "no recorded consent", "when": "sensitive data is submitted", "then": "it is not stored" },
+          { "id": "SENS-2.2", "kind": "success", "given": "consent is withdrawn or the retention period ends", "when": "the deletion runs", "then": "the sensitive data is removed" }
+        ] }
+      ] },
+    { "key": "harm", "title": "Real-world harm", "level": "critical",
+      "question": "If it gave a wrong answer or stopped working, could someone be hurt, lose a legal right, or damage property (dosing, safety alerts, controlling equipment, legal deadlines)?",
+      "cues": "\\b(insulin|doses?|dosage|medications?|allerg\\w*|emergenc\\w*|alarms?|safety|heaters?|boiler|thermostat|pump|valve|motor|lock(s|ing)?|door|vehicle|drone|deadlines?|legal|court|tax|structural)\\b",
+      "requirements": [
+        { "id": "HARM-1", "title": "Fails safe and says so", "statement": "The system shall have a written safe state and enter it, visibly, when it cannot be sure its information or action is correct.", "acceptance": [
+          { "id": "HARM-1.1", "kind": "failure", "given": "missing, stale or out-of-range information", "when": "a decision or action depends on it", "then": "the safe state is used and a person is told" },
+          { "id": "HARM-1.2", "kind": "success", "verify": "manual", "given": "the product is in use", "when": "a person needs to override or stop it", "then": "they can do so without the product's help" }
+        ] }
+      ] },
+    { "key": "accounts", "title": "Sign-in and roles", "level": "careful",
+      "question": "Does anyone need to sign in, including you as the owner or your staff?",
+      "cues": "\\b(log[- ]?in|sign[- ]?in|sign[- ]?up|register|accounts?|password|members?|admin|staff|dashboard|portal|roles?|teachers?|my)\\b",
+      "requirements": [
+        { "id": "AUTH-1", "title": "Proven sign-in", "statement": "The system shall use an established sign-in service or library, with expiring sessions and sign-out.", "acceptance": [
+          { "id": "AUTH-1.1", "kind": "failure", "given": "repeated wrong sign-in attempts", "when": "the limit is passed", "then": "further attempts are slowed or blocked without revealing whether the account exists" },
+          { "id": "AUTH-1.2", "kind": "failure", "given": "a signed-out or expired session", "when": "a protected action is attempted", "then": "it is refused" }
+        ] },
+        { "id": "AUTH-2", "title": "Permissions are checked on the server", "statement": "The system shall deny every protected action unless trusted code confirms this person may do it to this record.", "acceptance": [
+          { "id": "AUTH-2.1", "kind": "failure", "given": "a signed-in person", "when": "they request another person's record by changing an identifier", "then": "it is refused" },
+          { "id": "AUTH-2.2", "kind": "failure", "given": "a person without the required role", "when": "they call a restricted action directly", "then": "it is refused even though no button was shown" }
+        ] }
+      ] },
+    { "key": "publicAccess", "title": "Open to the internet", "level": "careful",
+      "question": "Can anyone on the internet reach it, including customers who are not your staff?",
+      "cues": "\\b(online|website|site|web|public|anyone|customers?|visitors?|app store|neighbou?rs?|folks)\\b",
+      "requirements": [
+        { "id": "PUB-1", "title": "Protected against abuse", "statement": "The system shall limit repeated requests and treat all outside input as untrusted.", "acceptance": [
+          { "id": "PUB-1.1", "kind": "failure", "given": "one source sends far more requests than a person would", "when": "the limit is passed", "then": "requests are refused and normal users are unaffected" },
+          { "id": "PUB-1.2", "kind": "failure", "given": "input containing markup or script", "when": "it is later displayed", "then": "it appears as text and never runs" }
+        ] }
+      ] },
+    { "key": "userContent", "title": "People see each other's content", "level": "careful",
+      "question": "Can people post things that other people will see (comments, reviews, listings, messages, photos)?",
+      "cues": "\\b(posts?|comments?|reviews?|forum|listings?|chat|messages? each|share(s|d)?|community|marketplace|feed|upload)\\b",
+      "requirements": [
+        { "id": "UGC-1", "title": "Harmful content can be reported and removed", "statement": "The system shall let people report content and let a moderator hide it and block its author.", "acceptance": [
+          { "id": "UGC-1.1", "kind": "success", "given": "a reported item", "when": "a moderator removes it", "then": "no one else can see it and the decision is recorded" },
+          { "id": "UGC-1.2", "kind": "failure", "given": "a blocked author", "when": "they try to post again", "then": "it is refused" }
+        ] }
+      ] },
+    { "key": "scarce", "title": "Two people, one thing", "level": "careful",
+      "question": "Can two people try to take the same thing at once (a time slot, a seat, the last item, a username)?",
+      "cues": "\\b(book(s|ing|ings)?|appointments?|reserv\\w+|slots?|seats?|tickets?|stock|inventory|schedul\\w+|rent(s|al|ing)?|order(s)?|rsvp|sign[- ]?up)\\b",
+      "requirements": [
+        { "id": "RACE-1", "title": "Never give the same thing twice", "statement": "The system shall allocate each limited item atomically in the data store and use one stated time zone.", "acceptance": [
+          { "id": "RACE-1.1", "kind": "failure", "given": "one item remains", "when": "two people claim it at the same moment", "then": "exactly one succeeds and the other is told and offered another choice" },
+          { "id": "RACE-1.2", "kind": "failure", "given": "an unfinished claim", "when": "its holding time ends", "then": "the item becomes available again" }
+        ] }
+      ] },
+    { "key": "messaging", "title": "Messages and notifications", "level": "careful",
+      "question": "Will it send emails, texts or push notifications?",
+      "cues": "\\b(e-?mails?|sms|texts?|notif\\w+|remind\\w*|alerts?|newsletters?|push)\\b",
+      "requirements": [
+        { "id": "MSG-1", "title": "The right message, once, with consent", "statement": "The system shall send messages only for stated purposes, once, to people who agreed.", "acceptance": [
+          { "id": "MSG-1.1", "kind": "failure", "given": "a sending job runs twice", "when": "it processes the same message", "then": "the person receives it once" },
+          { "id": "MSG-1.2", "kind": "failure", "given": "a person has opted out", "when": "a non-essential message is due", "then": "it is not sent" }
+        ] }
+      ] },
+    { "key": "files", "title": "Uploads", "level": "careful",
+      "question": "Can people upload files or photos?",
+      "cues": "\\b(upload\\w*|photos?|pictures?|images?|attach\\w*|documents?|files?|videos?|receipts?|scan(s|ning)?)\\b",
+      "requirements": [
+        { "id": "FILE-1", "title": "Uploads are contained", "statement": "The system shall check file type and size on the server and keep uploads private unless meant to be public.", "acceptance": [
+          { "id": "FILE-1.1", "kind": "failure", "given": "an oversized or disallowed file", "when": "it is uploaded", "then": "it is refused with a clear reason" },
+          { "id": "FILE-1.2", "kind": "failure", "given": "a private file", "when": "someone without access requests its address", "then": "it is not returned" }
+        ] }
+      ] },
+    { "key": "external", "title": "Other services", "level": "careful",
+      "question": "Does it depend on someone else's service (maps, calendar, accounting, a supplier's system)?",
+      "cues": "\\b(integrat\\w+|sync\\w*|api|import\\w*|export\\w*|calendar|maps?|google|slack|xero|quickbooks|shopify|webhooks?|connect(s|ed)? (to|with))\\b",
+      "requirements": [
+        { "id": "EXT-1", "title": "Outside failures stay contained", "statement": "The system shall set a time limit on every outside call and retry only what is safe to repeat.", "acceptance": [
+          { "id": "EXT-1.1", "kind": "failure", "given": "an outside service does not answer", "when": "the time limit passes", "then": "the person sees what happened and saved work is kept" },
+          { "id": "EXT-1.2", "kind": "failure", "given": "an outside service returns unexpected data", "when": "it is read", "then": "it is rejected and logged, not saved" }
+        ] }
+      ] },
+    { "key": "ai", "title": "AI inside the product", "level": "careful",
+      "question": "Will the product itself use AI (chat, summaries, recommendations, automatic decisions)?",
+      "cues": "\\b(ai|a\\.i\\.|artificial intelligence|llm|gpt|chat ?bot|assistant|summar\\w+|recommend\\w*|generat\\w+|classif\\w+)\\b",
+      "requirements": [
+        { "id": "AI-1", "title": "AI output is bounded and checked", "statement": "The system shall treat model output as untrusted, cap spending, and keep people in control of consequential actions.", "acceptance": [
+          { "id": "AI-1.1", "kind": "failure", "given": "text that tries to instruct the model to break its rules", "when": "it is processed", "then": "no data or action beyond that user's permission is exposed" },
+          { "id": "AI-1.2", "kind": "failure", "given": "the model is unavailable or the spending cap is reached", "when": "the feature is used", "then": "a clear fallback is shown" }
+        ] }
+      ] },
+    { "key": "multiOrg", "title": "Separate organisations", "level": "critical",
+      "question": "Will separate businesses or groups use it, each needing their data kept apart?",
+      "cues": "\\b(multi[- ]?tenant|businesses|organi[sz]ations|companies|clubs|salons|clinics|schools|teams|saas|franchis\\w+|each (business|club|team|company))\\b",
+      "requirements": [
+        { "id": "ORG-1", "title": "Each group sees only its own data", "statement": "The system shall scope every read and write to the signed-in person's group on the server.", "acceptance": [
+          { "id": "ORG-1.1", "kind": "failure", "given": "a member of one group", "when": "they request another group's record by identifier", "then": "nothing is revealed" },
+          { "id": "ORG-1.2", "kind": "failure", "given": "a list, search or export", "when": "it runs for one group", "then": "it contains no other group's data" }
+        ] }
+      ] },
+    { "key": "irreversible", "title": "Loss that hurts", "level": "careful",
+      "question": "Can the product delete, cancel or overwrite things that would hurt to lose?",
+      "cues": "\\b(delet\\w+|cancel\\w*|remov\\w+|overwrit\\w+|archive|records?|history|track(s|ing)?|log(s|ging)?|book(s|ing|ings)?)\\b",
+      "requirements": [
+        { "id": "SAFE-1", "title": "Mistakes can be undone", "statement": "The system shall confirm destructive actions and keep a way to recover.", "acceptance": [
+          { "id": "SAFE-1.1", "kind": "success", "given": "a record was deleted or changed by mistake", "when": "it is restored within the stated window", "then": "the earlier value returns" },
+          { "id": "SAFE-1.2", "kind": "failure", "given": "a destructive action", "when": "it is not confirmed", "then": "nothing changes" }
+        ] }
+      ] }
+  ],
+  "disciplines": [
+    { "key": "product", "title": "Product", "always": true, "decide": "Users, the one main journey, version 1 scope, what is left out, one success number", "principle": "Smallest thing that solves the real problem" },
+    { "key": "experience", "title": "Experience design", "ui": true, "decide": "Screens, navigation and the path through the main journey", "principle": "One primary action per screen; prevent errors before explaining them" },
+    { "key": "visual", "title": "Visual design", "ui": true, "decide": "Colour, type, spacing, corners, density, phone layout", "principle": "Consistent tokens; text contrast at least 4.5:1" },
+    { "key": "accessibility", "title": "Accessibility", "ui": true, "decide": "Keyboard order, labels, focus, target size, motion", "principle": "WCAG 2.2 level AA" },
+    { "key": "content", "title": "Content and tone", "always": true, "decide": "Voice, key messages, error wording, reading level", "principle": "Say what happened and what to do next" },
+    { "key": "domain", "title": "Domain model", "always": true, "decide": "One name per thing, rules that must always hold, life stages of each important record", "principle": "Rules live in one place, apart from screens and storage" },
+    { "key": "data", "title": "Data", "always": true, "decide": "Records, fields, sensitivity, how long each is kept", "principle": "Do not collect what you do not use" },
+    { "key": "architecture", "title": "Architecture", "always": true, "decide": "Stack, hosting, parts and how they talk", "principle": "Boring and managed over clever; one deployable until evidence says otherwise" },
+    { "key": "interfaces", "title": "Interfaces", "always": true, "decide": "Each action, who may call it, what it refuses, one error shape", "principle": "Trusted code never believes the caller" },
+    { "key": "security", "title": "Security", "always": true, "decide": "What an attacker or careless user could do to each action; where secrets live", "principle": "Deny by default; buy sign-in and payments" },
+    { "key": "privacy", "title": "Privacy and law", "flags": ["personalData", "sensitiveData"], "decide": "Notices, consent, retention, deletion, which laws to confirm and with whom", "principle": "Name what a qualified person must confirm" },
+    { "key": "reliability", "title": "Reliability", "always": true, "decide": "Slow or missing services, retries, time zones, two things at once", "principle": "Anything that can happen twice will" },
+    { "key": "performance", "title": "Performance", "always": true, "decide": "Expected volume and a measurable speed budget", "principle": "Set a number, then measure it on a modest phone or machine" },
+    { "key": "testing", "title": "Testing", "always": true, "decide": "Test layers, what runs in CI, what only a person can check", "principle": "Failure cases matter as much as success" },
+    { "key": "delivery", "title": "Delivery", "always": true, "decide": "Environments, release steps, how to undo a release", "principle": "Every release can be rolled back" },
+    { "key": "operations", "title": "Operations", "always": true, "decide": "Logs, alerts and who receives them, backups, restore drill, who fixes it", "principle": "If nobody is told, it is not monitored" },
+    { "key": "cost", "title": "Cost and ownership", "always": true, "decide": "Monthly cost at launch and at ten times that; accounts the owner must hold", "principle": "The owner owns the domain, data and billing" },
+    { "key": "measurement", "title": "Measurement", "always": true, "decide": "How the success number is counted without collecting more than needed", "principle": "If you cannot count it, you cannot learn from it" },
+    { "key": "localisation", "title": "Language, currency and time", "always": true, "decide": "Languages, currency, date format, time zone", "principle": "Store exact values; format at the edge" },
+    { "key": "ai", "title": "AI use", "flags": ["ai"], "decide": "What the model may see and do, checks on its output, fallback, spending cap", "principle": "Model output is untrusted input" }
+  ]
+}

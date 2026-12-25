@@ -15,6 +15,8 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) pr
 
 ### Added
 
+- `kit/` version 3: one `spec.json` with all documents rendered from it, a committed single-file prompt, discipline and data cross-checks, proof per finished slice with a release mode, and CI that needs no editing. Breaking: version 2 specs must be converted.
+- Intake: everyday health wording (children's allergies, insulin tracking) is now surfaced as personal and regulated data.
 - **Live-benchmark honesty, gating and economics (roadmap 5.1).** The outcome harness
   now refuses to spend model API money by accident: `--dry-run` prints a zero-cost
   plan (tasks x arms x repeat, ~prompt tokens), the openai/anthropic/command runners
