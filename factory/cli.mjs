@@ -947,6 +947,10 @@ async function runIntakeCommand() {
   }
 
   console.log(`\n✓ wrote ${displayPath(result.draftFile)} and ${displayPath(result.reportFile)} (${result.mode})`);
+  const undetected = Object.entries(result.draft.fields?.risks ?? {}).filter(([, r]) => !r.value).map(([flag]) => flag);
+  if (undetected.length > 0) {
+    console.log(`\nNot detected, which is NOT the same as absent. Check each yourself: ${undetected.join(', ')}`);
+  }
   if (result.questions.length > 0) {
     console.log(`\nQuestions requiring confirmation (${result.questions.length}/${result.draft.questions.length}, ordered by tier impact):`);
     for (const [idx, q] of result.questions.entries()) {
@@ -1115,9 +1119,16 @@ jobs:
           node-version: '${nodeVersion}'
       # Execute unit/integration tests and capture a machine-readable report when present
       # (Node TAP, Vitest/Jest JSON, pytest --junitxml, or go test -json).
+      - name: Install dependencies
+        run: |
+          if [ -f package-lock.json ]; then npm ci; elif [ -f package.json ]; then npm install; fi
       - name: Run tests for execution proof
         run: |
-          if [ -f package.json ] && grep -q '"test"' package.json; then
+          if [ -f package.json ] && grep -q '"vitest"' package.json; then
+            npx vitest run --reporter=default --reporter=json --outputFile=test-report.json
+          elif [ -f package.json ] && grep -q '"jest"' package.json; then
+            npx jest --json --outputFile=test-report.json
+          elif [ -f package.json ] && grep -q '"test"' package.json; then
             node --test --test-reporter=tap > .vld-test-report.tap || (cat .vld-test-report.tap; exit 1)
           fi
       # --strict: a requirement marked done must keep its test; nothing ships unfinished.

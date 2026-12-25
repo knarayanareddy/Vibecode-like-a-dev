@@ -1,0 +1,21 @@
+name: spec
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  spec:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4   # pin to a commit SHA for production use
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      # Change this line to match your test runner (see protocol/5-build.md). It must write test-results.xml.
+      - run: npx vitest run --reporter=default --reporter=junit --outputFile.junit=test-results.xml
+      - run: node tools/spec.mjs check specs/spec.json
+      - run: node tools/spec.mjs prove specs/spec.json --report test-results.xml

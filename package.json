@@ -38,6 +38,7 @@
     "primitives",
     "packages/analysis",
     "docs",
+    "kit",
     "prompts",
     "examples/ideas/01-photo-sorter.json",
     "examples/ideas/02-bike-market.json",
