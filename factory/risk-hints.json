@@ -21,6 +21,7 @@
       "flag": "regulated",
       "why": "Regulated domains (healthcare, minors, student records, cardholder scope, privacy laws, financial reporting, ICT resilience, high-risk AI) require tier 3 rigor and regime-specific overlays.",
       "cues": [
+        { "id": "plain-language-self-health", "pattern": "\\b(?:insulin|blood\\s+(?:sugar|glucose)|(?:my|their)\\s+(?:medications?|symptoms))\\b" },
         { "id": "plain-language-regulated", "pattern": "\\b(?:(?:kid|child|children|pupil)(?:'s|s'|s)?\\s+(?:allerg\\w*|medication|medical|health)|allerg(?:y|ies)[^.]{0,40}?(?:after[- ]school|nursery|school)|after[- ]school\\s+club)\\b" },
         {
           "id": "healthcare-phi",
@@ -63,6 +64,7 @@
       "flag": "pii",
       "why": "Collecting or storing personal identifiers triggers data-lifecycle, retention, deletion, access-control and log-redaction obligations.",
       "cues": [
+        { "id": "plain-language-health-data", "pattern": "\\b(?:insulin|blood\\s+(?:sugar|glucose|pressure)|diabet\\w*|(?:kid|child|children|pupil)(?:'s|s'|s)?\\s+(?:allerg\\w*|medications?|medical|health)|(?:my|their)\\s+(?:medications?|symptoms|doses?|allerg\\w*))\\b" },
         { "id": "plain-language-pii", "pattern": "\\b(?:text(?:s)?\\s+reminders?|(?:customers?|members?|clients?|parents?|users?|people)\\s+(?:to\\s+)?(?:sign[- ]?up|register|book)\\b[^.]{0,40}?\\b(?:online|email|phone|appointments?)|with\\s+their\\s+(?:email|phone)|(?:book|booking)\\s+appointments?)\\b" },
         {
           "id": "direct-identifiers",

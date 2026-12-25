@@ -1,0 +1,2 @@
+<!-- spec-designer -->
+@AGENTS.md

@@ -2,7 +2,7 @@
 
 Turn a one-paragraph product idea or an existing repository into a deterministic, executable specification packet (`specs/`) enforced in CI — and optionally executed inside an OS-confined autonomous build and review loop.
 
-> **New here, or not a developer?** Start in [`kit/`](kit/README.md).
+> **New here, or not a developer?** Start in [`kit/`](kit/README.md): attach one file to any AI chat, describe your idea, approve the plan.
 
 - **Zero runtime dependencies** · Requires **Node.js 22 or newer** (`.nvmrc` pinned).
 - **Polyglot & compliance-ready:** **36 primitives**, **10 language stacks** (`typescript`, `javascript`, `python`, `go`, `rust`, `java`, `kotlin`, `csharp`, `ruby`, `php`), and **10 regulatory overlays** (`gdpr`, `hipaa`, `ccpa`, `pci-dss`, `soc2`, `coppa`, `ferpa`, `sox`, `dora`, `eu-ai-act`).
