@@ -343,6 +343,33 @@ jobs:
         working-directory: factory/integrations/acp-v1
         run: npm test
 
+  checker-site:
+    name: Checker website build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 22.x
+
+      - name: Install checker website dependencies
+        working-directory: site
+        run: npm ci --ignore-scripts --no-audit --no-fund
+
+      - name: Typecheck checker website
+        working-directory: site
+        run: npm run typecheck
+
+      - name: Build single-file checker website
+        working-directory: site
+        run: npm run build
+
+      - name: Test built checker website
+        working-directory: site
+        run: npm test
+
   dependency-review:
     name: Dependency review
     if: ${{ github.event_name == 'pull_request' }}
@@ -352,8 +379,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # Reviews dependency changes in the lockfiles (factory/integrations/acp-v1)
-      # against the base branch. It needs the dependency graph and only runs on PRs.
+      # Reviews dependency changes in every lockfile (including site/ and
+      # factory/integrations/acp-v1) against the base branch. It needs the
+      # dependency graph and only runs on PRs.
       - name: Review lockfile dependency changes
         uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
@@ -500,7 +528,7 @@ jobs:
   check:
     name: check
     if: ${{ always() }}
-    needs: [minimum-node, core, secret-history, node-22-minimum, integration, packed-distribution, acp-v1-bridge, dependency-review, evaluations, stress, portable-smoke, container-baseline]
+    needs: [minimum-node, core, secret-history, node-22-minimum, integration, packed-distribution, acp-v1-bridge, checker-site, dependency-review, evaluations, stress, portable-smoke, container-baseline]
     runs-on: ubuntu-latest
     # Bound each deterministic job; action SHA upgrades are reviewed in CONTRIBUTING.md.
     timeout-minutes: 5
@@ -514,6 +542,7 @@ jobs:
           INTEGRATION: ${{ needs.integration.result }}
           PACKED_DISTRIBUTION: ${{ needs.packed-distribution.result }}
           ACP: ${{ needs.acp-v1-bridge.result }}
+          CHECKER_SITE: ${{ needs.checker-site.result }}
           DEPENDENCY_REVIEW: ${{ needs.dependency-review.result }}
           EVALUATIONS: ${{ needs.evaluations.result }}
           STRESS: ${{ needs.stress.result }}
@@ -527,6 +556,7 @@ jobs:
           test "$INTEGRATION" = success
           test "$PACKED_DISTRIBUTION" = success
           test "$ACP" = success
+          test "$CHECKER_SITE" = success
           if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
             test "$DEPENDENCY_REVIEW" = success
           fi

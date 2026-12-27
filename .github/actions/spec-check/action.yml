@@ -56,20 +56,26 @@ runs:
 
     - name: Anchors and drift
       shell: bash
+      env:
+        PACKET: ${{ inputs.packet }}
+        STRICT: ${{ inputs.strict }}
+        REQUIRE_ASSERTIONS: ${{ inputs.require-assertions }}
       run: |
         set -euo pipefail
         flags="--repo ."
-        if [ "${{ inputs.strict }}" = "true" ]; then flags="$flags --strict"; fi
-        if [ "${{ inputs.require-assertions }}" = "true" ]; then flags="$flags --require-assertions"; fi
-        node "${{ inputs.packet }}/spec-check.mjs" $flags
+        if [ "$STRICT" = "true" ]; then flags="$flags --strict"; fi
+        if [ "$REQUIRE_ASSERTIONS" = "true" ]; then flags="$flags --require-assertions"; fi
+        node "$PACKET/spec-check.mjs" $flags
 
     - name: Gates
       id: gates
       shell: bash
+      env:
+        PACKET: ${{ inputs.packet }}
       run: |
         set -euo pipefail
         # The report is written even when gates fail, so the summary can explain why.
-        node "${{ inputs.packet }}/enforcement/gates.mjs" --repo . --json > gates-report.json || STATUS=$?
+        node "$PACKET/enforcement/gates.mjs" --repo . --json > gates-report.json || STATUS=$?
         cat gates-report.json || true
         exit ${STATUS:-0}
 
@@ -77,9 +83,11 @@ runs:
       id: summary
       if: always()
       shell: bash
+      env:
+        PACKET: ${{ inputs.packet }}
       run: |
         set -euo pipefail
-        node "${{ inputs.packet }}/enforcement/summary.mjs" gates-report.json > gates.md || true
+        node "$PACKET/enforcement/summary.mjs" gates-report.json > gates.md || true
         cat gates.md >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
         if grep -q '^### Specification enforcement — PASS' gates.md; then
           echo "verdict=PASS" >> "$GITHUB_OUTPUT"

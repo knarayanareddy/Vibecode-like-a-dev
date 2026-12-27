@@ -40,9 +40,10 @@ test('CI pins every third-party action, has read-only permissions and keeps one 
   }
   mustMatch(ci, /^permissions:\n  contents: read$/m);
   mustMatch(live, /^permissions:\n  contents: read$/m);
-  mustMatch(ci, /^  check:\n    name: check\n    if: \$\{\{ always\(\) \}\}\n    needs: \[minimum-node, core, secret-history, node-22-minimum, integration, packed-distribution, acp-v1-bridge, dependency-review, evaluations, stress, portable-smoke, container-baseline\]/m);
+  mustMatch(ci, /^  check:\n    name: check\n    if: \$\{\{ always\(\) \}\}\n    needs: \[minimum-node, core, secret-history, node-22-minimum, integration, packed-distribution, acp-v1-bridge, checker-site, dependency-review, evaluations, stress, portable-smoke, container-baseline\]/m);
   assert.match(read('.github', 'dependabot.yml'), /package-ecosystem: github-actions/);
-  for (const job of ['core', 'secret-history', 'node-22-minimum', 'integration', 'packed-distribution', 'acp-v1-bridge', 'dependency-review', 'evaluations', 'stress', 'portable-smoke', 'container-baseline', 'check']) {
+  assert.match(read('.github', 'dependabot.yml'), /directory: \/site/);
+  for (const job of ['core', 'secret-history', 'node-22-minimum', 'integration', 'packed-distribution', 'acp-v1-bridge', 'checker-site', 'dependency-review', 'evaluations', 'stress', 'portable-smoke', 'container-baseline', 'check']) {
     mustMatch(ci, new RegExp(`^  ${job}:\\n[\\s\\S]*?^    timeout-minutes: \\d+$`, 'm'), `${job} needs an explicit job timeout`);
   }
   mustMatch(read('CONTRIBUTING.md'), /Workflow jobs have explicit time limits[\s\S]*pinned to full commit SHAs/);
@@ -56,6 +57,7 @@ test('CI separates deterministic evaluations/stress work and validates the porta
   mustMatch(ci, /^  integration:/m);
   mustMatch(ci, /VS Code Studio extension package tests[\s\S]*?working-directory: factory\/studio\/vscode[\s\S]*?run: npm test/);
   mustMatch(ci, /^  packed-distribution:/m);
+  mustMatch(ci, /^  checker-site:[\s\S]*?working-directory: site[\s\S]*?run: npm ci --ignore-scripts[\s\S]*?run: npm run typecheck[\s\S]*?run: npm run build[\s\S]*?run: npm test/m);
   mustMatch(ci, /^  evaluations:/m);
   mustMatch(ci, /^  stress:/m);
   mustMatch(ci, /^  portable-smoke:/m);
@@ -69,6 +71,16 @@ test('CI separates deterministic evaluations/stress work and validates the porta
   for (const file of ['.github/actions/spec-check/action.yml', 'factory/templates/drift-workflow.yml', 'factory/cli.mjs', 'factory/lib/emit/docs.mjs']) {
     mustNotMatch(read(...file.split('/')), /actions\/[\w-]+@(?![a-f0-9]{40})/, `${file} must pin every action to a full commit SHA`);
   }
+  const action = read('.github', 'actions', 'spec-check', 'action.yml');
+  const runBody = [];
+  let inRun = false;
+  for (const line of action.split('\n')) {
+    if (/^\s*run: \|/.test(line)) { inRun = true; continue; }
+    if (!inRun) continue;
+    if (line.trim() === '' || /^\s{8,}/.test(line)) runBody.push(line);
+    else inRun = false;
+  }
+  mustNotMatch(runBody.join('\n'), /\$\{\{\s*inputs\./, 'composite action inputs must reach shell through env, not direct interpolation');
   for (const file of ['specs/05-verification.md', 'examples/retro-board/spec/05-verification.md', 'examples/case-studies/01-fintech-payout-go/spec/05-verification.md', 'examples/case-studies/02-clinical-triage-python/spec/05-verification.md', 'examples/case-studies/03-polyglot-saas-platform/spec/05-verification.md']) {
     mustNotMatch(read(...file.split('/')), /actions\/[\w-]+@v\d/, `${file} must pin every action to a full commit SHA`);
   }
