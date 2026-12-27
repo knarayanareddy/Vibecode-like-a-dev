@@ -8,6 +8,41 @@ export const MARKER = '<!-- spec-designer -->';
 const PLACEHOLDER = /__FILL__|\bTBD\b|\bFIXME\b|lorem ipsum/;
 const list = (v) => (Array.isArray(v) ? v : []);
 const filled = (v) => typeof v === 'string' && v.trim().length > 0 && !PLACEHOLDER.test(v);
+const UNSAFE_COMMAND = /[\u0000-\u001f\u007f;&|<>`$]/;
+
+/**
+ * Splits a command string into a program and arguments. No shell is used, so
+ * shell operators and substitutions are rejected instead of interpreted.
+ * Returns { argv, error }; error is null when the command is safe to run.
+ */
+export function commandArgv(text) {
+  const value = String(text ?? '');
+  if (UNSAFE_COMMAND.test(value)) return { argv: [], error: 'shell operators, substitutions and line breaks are not allowed' };
+  const argv = [];
+  let token = '';
+  let quote = null;
+  let started = false;
+  for (const ch of value) {
+    if (quote) {
+      if (ch === quote) quote = null;
+      else token += ch;
+      continue;
+    }
+    if (ch === "'" || ch === '"') { quote = ch; started = true; continue; }
+    if (/\s/.test(ch)) {
+      if (started) { argv.push(token); token = ''; started = false; }
+      continue;
+    }
+    token += ch;
+    started = true;
+  }
+  if (quote) return { argv: [], error: 'a quote is not closed' };
+  if (started) argv.push(token);
+  if (!argv.length) return { argv, error: null };
+  if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(argv[0])) return { argv: [], error: 'environment assignments (NAME=value) are not supported' };
+  if (!argv[0].trim()) return { argv: [], error: 'the first word must be a program name' };
+  return { argv, error: null };
+}
 
 /** Stable 53-bit hash (cyrb53). Detects edits after approval. It is not a signature. */
 export function fingerprint(text) {
@@ -302,6 +337,12 @@ export function validateSpec(spec, packs) {
     if (r.priority === 'must' && !waived.has(r.id) && !planned.has(r.id)) fail(`${r.id} is a "must" but no task builds it`);
   for (const key of ['test', 'report']) need(spec.commands?.[key], `commands.${key}`);
   if (typeof spec.commands?.install !== 'string' || PLACEHOLDER.test(spec.commands.install)) fail('commands.install must be a command (or empty text if nothing to install)');
+  for (const key of ['install', 'test']) {
+    const text = spec.commands?.[key];
+    if (typeof text !== 'string' || !text.trim()) continue;
+    const parsed = commandArgv(text);
+    if (parsed.error) fail(`commands.${key} must be a simple command without a shell: ${parsed.error}`);
+  }
   if (!/^[\w./-]+$/.test(spec.commands?.report ?? '') || /(^\/|\.\.)/.test(spec.commands?.report ?? '') || /(^|\/)spec\.json$/.test(spec.commands?.report ?? ''))
     fail('commands.report must be a plain file path inside the project, such as test-results.xml');
 

@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { approve, bundle, changedSinceApproval, MARKER, PROTOCOL, proveSpec, readTestReport, renderPacket, scaffoldSpec, validateSpec } from './engine.mjs';
+import { approve, bundle, changedSinceApproval, commandArgv, MARKER, PROTOCOL, proveSpec, readTestReport, renderPacket, scaffoldSpec, validateSpec } from './engine.mjs';
 
 const home = fileURLToPath(new URL('..', import.meta.url));
 const read = (rel) => readFileSync(join(home, rel), 'utf8');
@@ -72,8 +72,22 @@ function prove(spec) {
 
 function run(label, line) {
   if (!line) return;
+  const parsed = commandArgv(line);
+  if (parsed.error) die(`FAIL: ${label} command is not safe to run: ${parsed.error}`);
+  let [program, ...rest] = parsed.argv;
+  // Windows .cmd shims need a shell. Run npm and npx through Node directly instead.
+  if (process.platform === 'win32' && /^(?:npm|npx)(?:\.cmd)?$/i.test(program)) {
+    const name = program.replace(/\.cmd$/i, '').toLowerCase();
+    const cli = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', `${name}-cli.js`);
+    if (!existsSync(cli)) die(`FAIL: ${label} command failed: cannot find ${cli}; use a command that starts with node`);
+    rest = [cli, ...rest];
+    program = process.execPath;
+  } else if (process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(program)) {
+    die(`FAIL: ${label} command failed: ${program} is a Windows script that needs a shell; use a .js entry point or npm/npx`);
+  }
   console.log(`\n> ${label}: ${line}`);
-  const result = spawnSync(line, { cwd: root, shell: true, stdio: 'inherit' });
+  const result = spawnSync(program, rest, { cwd: root, shell: false, stdio: 'inherit' });
+  if (result.error) die(`FAIL: ${label} command failed: ${result.error.message}`);
   if (result.status !== 0) die(`FAIL: ${label} command failed`);
 }
 

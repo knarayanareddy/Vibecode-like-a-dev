@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { approve, bundle, changedSinceApproval, PROTOCOL, proveSpec, readTestReport, renderPacket, scaffoldSpec, suggestFlags, tagsIn, validateSpec } from './engine.mjs';
+import { approve, bundle, changedSinceApproval, commandArgv, PROTOCOL, proveSpec, readTestReport, renderPacket, scaffoldSpec, suggestFlags, tagsIn, validateSpec } from './engine.mjs';
 
 const home = fileURLToPath(new URL('..', import.meta.url));
 const read = (p) => readFileSync(join(home, p), 'utf8');
@@ -80,6 +80,21 @@ test('a screen without its states is rejected', () => {
 
 test('a report path cannot point outside the project or at the spec', () => {
   for (const bad of ['../x.xml', '/etc/hosts', 'specs/spec.json']) assert.match(change((s) => { s.commands.report = bad; }), /commands\.report/);
+});
+
+test('commands are split into a program and arguments, without shell syntax', () => {
+  assert.deepEqual(commandArgv('node --test "a b" \'c d\'').argv, ['node', '--test', 'a b', 'c d']);
+  assert.equal(commandArgv('').argv.length, 0);
+  for (const bad of ['npm test; echo bad', 'npm test && echo hi', 'npm test || true', 'npm test | cat', 'npm test > out', 'npm $(whoami)', 'npm `whoami`', 'npm test\nrm x', 'npm "unclosed', 'FOO=1 npm test']) {
+    assert.ok(commandArgv(bad).error, bad);
+  }
+});
+
+test('shell syntax in install or test commands is rejected', () => {
+  for (const bad of ['npm test; touch x', 'npm test && touch x', 'npm test | cat', 'npm test > out', 'npm $(id)', 'npm `id`', 'npm test\n', 'FOO=1 npm test']) {
+    assert.match(change((s) => { s.commands.test = bad; }), /commands\.test must be a simple command/);
+  }
+  assert.match(change((s) => { s.commands.install = 'npm ci && curl example.com' }), /commands\.install must be a simple command/);
 });
 
 test('malformed input reports errors instead of crashing', () => {
@@ -249,6 +264,34 @@ test('end to end: a malformed test report fails cleanly', () => {
     assert.equal(r.code, 1);
     assert.match(r.out, /cannot read test results/i);
     assert.doesNotMatch(r.out, /\n\s+at /);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('end to end: quoted arguments run without a shell', () => {
+  const dir = project(testsFor(idsOfTask(example(), 'T1')), (s) => {
+    s.commands.install = 'node -e "process.exit(0)"';
+  });
+  try {
+    assert.equal(cli(dir, 'approve', '--by', 'Sam').code, 0);
+    setDone(dir);
+    const r = cli(dir, 'ci');
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /> install: node -e "process\.exit\(0\)"/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('end to end: shell syntax never runs', () => {
+  const marker = 'shell-injection-marker';
+  const dir = project(testsFor(idsOfTask(example(), 'T1')), (s) => {
+    s.commands.install = `node --version; touch ${marker}`;
+  });
+  try {
+    cli(dir, 'approve', '--by', 'Sam');
+    setDone(dir);
+    const r = cli(dir, 'ci');
+    assert.equal(r.code, 1);
+    assert.match(r.out, /commands\.install must be a simple command/);
+    assert.ok(!existsSync(join(dir, marker)), 'shell part must not run');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
