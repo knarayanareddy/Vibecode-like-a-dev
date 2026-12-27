@@ -35,6 +35,17 @@ updates:
     ignore:
       - dependency-name: "@agentclientprotocol/sdk"
         update-types: ["version-update:semver-major"]
+  # The checker website is a nested npm project with its own lockfile. The
+  # `checker-site` CI job runs its typecheck, build and tests on every PR.
+  - package-ecosystem: npm
+    directory: /site
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    labels: [dependencies]
+    groups:
+      checker-site:
+        patterns: ["*"]
   - package-ecosystem: github-actions
     directory: /
     schedule:
