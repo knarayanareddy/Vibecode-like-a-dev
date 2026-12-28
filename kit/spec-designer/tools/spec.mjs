@@ -12,7 +12,7 @@ import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { approve, bundle, changedSinceApproval, MARKER, PROTOCOL, proveSpec, readTestReport, renderPacket, scaffoldSpec, validateSpec } from './engine.mjs';
+import { approve, bundle, changedSinceApproval, commandArgv, MARKER, PROTOCOL, proveSpec, readTestReport, renderPacket, scaffoldSpec, validateSpec, windowsCommand } from './engine.mjs';
 
 const home = fileURLToPath(new URL('..', import.meta.url));
 const read = (rel) => readFileSync(join(home, rel), 'utf8');
@@ -71,9 +71,23 @@ function prove(spec) {
 }
 
 function run(label, line) {
-  if (!line) return;
+  if (!line?.trim()) return;
+  const parsed = commandArgv(line);
+  if (parsed.error) die(`FAIL: ${label} command is not safe to run: ${parsed.error}`);
+  let program = parsed.argv[0];
+  let rest = parsed.argv.slice(1);
+  if (process.platform === 'win32') {
+    const mapped = windowsCommand(parsed.argv, process.execPath, (name) => {
+      const cli = join(dirname(process.execPath), 'node_modules', 'npm', 'bin', `${name}-cli.js`);
+      return existsSync(cli) ? cli : null;
+    });
+    if (mapped.error) die(`FAIL: ${label} command failed: ${mapped.error}`);
+    program = mapped.program;
+    rest = mapped.args;
+  }
   console.log(`\n> ${label}: ${line}`);
-  const result = spawnSync(line, { cwd: root, shell: true, stdio: 'inherit' });
+  const result = spawnSync(program, rest, { cwd: root, shell: false, stdio: 'inherit' });
+  if (result.error) die(`FAIL: ${label} command failed: ${result.error.message}`);
   if (result.status !== 0) die(`FAIL: ${label} command failed`);
 }
 

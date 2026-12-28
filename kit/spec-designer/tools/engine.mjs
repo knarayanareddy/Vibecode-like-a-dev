@@ -8,6 +8,60 @@ export const MARKER = '<!-- spec-designer -->';
 const PLACEHOLDER = /__FILL__|\bTBD\b|\bFIXME\b|lorem ipsum/;
 const list = (v) => (Array.isArray(v) ? v : []);
 const filled = (v) => typeof v === 'string' && v.trim().length > 0 && !PLACEHOLDER.test(v);
+const UNSAFE_COMMAND = /[\u0000-\u001f\u007f\u2028\u2029;&|<>`$]/;
+
+/**
+ * Splits a command string into a program and arguments. No shell is used, so
+ * shell operators and substitutions are rejected instead of interpreted.
+ * Quotes group text; backslash is an ordinary character. Shell operators are
+ * rejected even inside quotes. Returns { argv, error }; error is null when the
+ * command is safe to run.
+ */
+export function commandArgv(text) {
+  const value = String(text ?? '');
+  if (UNSAFE_COMMAND.test(value)) return { argv: [], error: 'shell operators, substitutions and line breaks are not allowed' };
+  const argv = [];
+  let word = null; // null: between words; '' or text: the word being built
+  let quote = null;
+  for (const ch of value) {
+    if (quote) {
+      if (ch === quote) quote = null;
+      else word += ch;
+    } else if (ch === "'" || ch === '"') {
+      quote = ch;
+      word ??= '';
+    } else if (/\s/.test(ch)) {
+      if (word !== null) { argv.push(word); word = null; }
+    } else {
+      word = (word ?? '') + ch;
+    }
+  }
+  if (quote) return { argv: [], error: 'a quote is not closed' };
+  if (word !== null) argv.push(word);
+  if (argv.length && !argv[0].trim()) return { argv: [], error: 'the first word must be a program name' };
+  if (argv.length && /^[A-Za-z_][A-Za-z0-9_]*=/.test(argv[0])) return { argv: [], error: 'environment assignments (NAME=value) are not supported' };
+  return { argv, error: null };
+}
+
+/**
+ * On Windows, npm and npx are .cmd files that need a shell. Map them to Node
+ * and the npm command script instead. Other .cmd/.bat programs are refused.
+ * findNpmCli(name) returns the path to <name>-cli.js, or null if missing.
+ * Returns { program, args, error }.
+ */
+export function windowsCommand(argv, execPath, findNpmCli) {
+  const [program = '', ...args] = argv;
+  const shim = /^(npm|npx)(?:\.cmd)?$/i.exec(program);
+  if (shim) {
+    const cli = findNpmCli(shim[1].toLowerCase());
+    return cli
+      ? { program: execPath, args: [cli, ...args], error: null }
+      : { program: '', args: [], error: 'cannot find the npm command; use a command that starts with node' };
+  }
+  if (/\.(?:cmd|bat)$/i.test(program))
+    return { program: '', args: [], error: `${program} is a Windows script that needs a shell; use a .js entry point or npm/npx` };
+  return { program, args, error: null };
+}
 
 /** Stable 53-bit hash (cyrb53). Detects edits after approval. It is not a signature. */
 export function fingerprint(text) {
@@ -302,6 +356,12 @@ export function validateSpec(spec, packs) {
     if (r.priority === 'must' && !waived.has(r.id) && !planned.has(r.id)) fail(`${r.id} is a "must" but no task builds it`);
   for (const key of ['test', 'report']) need(spec.commands?.[key], `commands.${key}`);
   if (typeof spec.commands?.install !== 'string' || PLACEHOLDER.test(spec.commands.install)) fail('commands.install must be a command (or empty text if nothing to install)');
+  for (const key of ['install', 'test']) {
+    const text = spec.commands?.[key];
+    if (typeof text !== 'string' || !text.trim()) continue;
+    const parsed = commandArgv(text);
+    if (parsed.error) fail(`commands.${key} must be a simple command without a shell: ${parsed.error}`);
+  }
   if (!/^[\w./-]+$/.test(spec.commands?.report ?? '') || /(^\/|\.\.)/.test(spec.commands?.report ?? '') || /(^|\/)spec\.json$/.test(spec.commands?.report ?? ''))
     fail('commands.report must be a plain file path inside the project, such as test-results.xml');
 

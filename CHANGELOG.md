@@ -4,6 +4,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) pr
 
 ## [Unreleased]
 ### Security
+- Spec designer commands (`commands.install`, `commands.test`) now run without a shell: they are split into a program and arguments, and shell syntax (operators, pipes, redirection, substitutions, `NAME=value` prefixes) is rejected. On Windows, `npm`/`npx` run through Node directly instead of a `.cmd` shim.
 - MCP and Runtime API profile answers are confined to `profile.json`/`profile.draft.json` under the project root (no absolute paths, `..`, symlinks or `.vld/`), restricted to known question fields (closing a prototype-pollution path), never echo parse-error content, and the Runtime API needs a dated waiver to lower a risk flag. Sign-off reads use own-property checks.
 - GitHub merge gates count only `OWNER`/`MEMBER`/`COLLABORATOR` approvals, use each reviewer's latest decisive review and block on an outstanding change request, refuse merge-enabled plans with no required checks, and accept app-pinned `{ name, appId|appSlug }` required checks.
 - `vld workflow complete` requires `--actor` for approval steps, records the actor, and refuses self-approval by the agent-handoff actor or an agent-looking identity.
