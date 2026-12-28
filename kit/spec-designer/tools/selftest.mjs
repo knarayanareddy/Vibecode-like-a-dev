@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { approve, bundle, changedSinceApproval, commandArgv, PROTOCOL, proveSpec, readTestReport, renderPacket, scaffoldSpec, suggestFlags, tagsIn, validateSpec } from './engine.mjs';
+import { approve, bundle, changedSinceApproval, commandArgv, PROTOCOL, proveSpec, readTestReport, renderPacket, scaffoldSpec, suggestFlags, tagsIn, validateSpec, windowsCommand } from './engine.mjs';
 
 const home = fileURLToPath(new URL('..', import.meta.url));
 const read = (p) => readFileSync(join(home, p), 'utf8');
@@ -84,10 +84,22 @@ test('a report path cannot point outside the project or at the spec', () => {
 
 test('commands are split into a program and arguments, without shell syntax', () => {
   assert.deepEqual(commandArgv('node --test "a b" \'c d\'').argv, ['node', '--test', 'a b', 'c d']);
-  assert.equal(commandArgv('').argv.length, 0);
-  for (const bad of ['npm test; echo bad', 'npm test && echo hi', 'npm test || true', 'npm test | cat', 'npm test > out', 'npm $(whoami)', 'npm `whoami`', 'npm test\nrm x', 'npm "unclosed', 'FOO=1 npm test']) {
+  assert.deepEqual(commandArgv('tool "" "a b"c C:\\dir').argv, ['tool', '', 'a bc', 'C:\\dir']);
+  assert.deepEqual(commandArgv('   ').argv, []);
+  for (const bad of ['npm test; echo bad', 'npm test && echo hi', 'npm test || true', 'npm test | cat', 'npm test > out', 'npm $(whoami)', 'npm `whoami`', 'npm test\nrm x', 'npm test\u2028rm x', 'npm "unclosed', 'FOO=1 npm test', '"" npm test', '"  " npm test']) {
     assert.ok(commandArgv(bad).error, bad);
   }
+});
+
+test('Windows npm and npx run through Node, and other scripts are refused', () => {
+  const exec = 'C:\\Program Files\\nodejs\\node.exe';
+  const cliFor = (name) => `C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\${name}-cli.js`;
+  assert.deepEqual(windowsCommand(['npm', 'test'], exec, cliFor), { program: exec, args: [cliFor('npm'), 'test'], error: null });
+  assert.deepEqual(windowsCommand(['NPX.CMD', 'vitest', '--run'], exec, cliFor), { program: exec, args: [cliFor('npx'), 'vitest', '--run'], error: null });
+  assert.match(windowsCommand(['npm', 'ci'], exec, () => null).error, /cannot find the npm command/);
+  assert.match(windowsCommand(['tool.cmd', 'x'], exec, cliFor).error, /needs a shell/);
+  assert.match(windowsCommand(['tool.bat'], exec, cliFor).error, /needs a shell/);
+  assert.deepEqual(windowsCommand(['node', 'x.js'], exec, cliFor), { program: 'node', args: ['x.js'], error: null });
 });
 
 test('shell syntax in install or test commands is rejected', () => {
@@ -277,6 +289,19 @@ test('end to end: quoted arguments run without a shell', () => {
     const r = cli(dir, 'ci');
     assert.equal(r.code, 0, r.out);
     assert.match(r.out, /> install: node -e "process\.exit\(0\)"/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('end to end: a blank install line is skipped, not run', () => {
+  const dir = project(testsFor(idsOfTask(example(), 'T1')), (s) => {
+    s.commands.install = '   ';
+  });
+  try {
+    assert.equal(cli(dir, 'approve', '--by', 'Sam').code, 0);
+    setDone(dir);
+    const r = cli(dir, 'ci');
+    assert.equal(r.code, 0, r.out);
+    assert.doesNotMatch(r.out, /> install:/);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
