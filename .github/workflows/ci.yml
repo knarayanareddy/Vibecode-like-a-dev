@@ -457,8 +457,10 @@ jobs:
       - name: Full portable test suite
         # Run the same Node suite under Bash on each supported portable runner,
         # sharded deterministically by test file so one slow or hanging file can
-        # never starve the lane. Preserve TAP on failure and surface the failing
-        # test in an annotation: hosted log blobs are not always retained.
+        # never starve the lane; shard 1 also runs the VS Code extension tests
+        # and the spec designer selftest (real npm/npx coverage on Windows).
+        # Preserve TAP on failure and surface the failing test in an annotation:
+        # hosted log blobs are not always retained.
         shell: bash
         run: |
           log=/tmp/vld-portable-test-${{ matrix.shard }}.log
@@ -468,6 +470,8 @@ jobs:
           status=$?
           if [ "${{ matrix.shard }}" = "1" ]; then
             node --test factory/studio/vscode/test/*.test.cjs >>"$log" 2>&1
+            status=$(( status | $? ))
+            node --test kit/spec-designer/tools/selftest.mjs >>"$log" 2>&1
             status=$(( status | $? ))
           fi
           set -e

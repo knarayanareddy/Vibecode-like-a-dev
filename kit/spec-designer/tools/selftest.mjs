@@ -1,12 +1,13 @@
 // node --test spec-designer/tools/selftest.mjs
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { approve, bundle, changedSinceApproval, PROTOCOL, proveSpec, readTestReport, renderPacket, scaffoldSpec, suggestFlags, tagsIn, validateSpec } from './engine.mjs';
+import { approve, bundle, changedSinceApproval, commandArgv, fingerprint, PROTOCOL, proveSpec, readTestReport, renderPacket, scaffoldSpec, suggestFlags, tagsIn, validateSpec, windowsCommand } from './engine.mjs';
 
 const home = fileURLToPath(new URL('..', import.meta.url));
 const read = (p) => readFileSync(join(home, p), 'utf8');
@@ -82,6 +83,33 @@ test('a report path cannot point outside the project or at the spec', () => {
   for (const bad of ['../x.xml', '/etc/hosts', 'specs/spec.json']) assert.match(change((s) => { s.commands.report = bad; }), /commands\.report/);
 });
 
+test('commands are split into a program and arguments, without shell syntax', () => {
+  assert.deepEqual(commandArgv('node --test "a b" \'c d\'').argv, ['node', '--test', 'a b', 'c d']);
+  assert.deepEqual(commandArgv('tool "" "a b"c C:\\dir').argv, ['tool', '', 'a bc', 'C:\\dir']);
+  assert.deepEqual(commandArgv('   ').argv, []);
+  for (const bad of ['npm test; echo bad', 'npm test && echo hi', 'npm test || true', 'npm test | cat', 'npm test > out', 'npm $(whoami)', 'npm `whoami`', 'npm test\nrm x', 'npm test\u2028rm x', 'npm "unclosed', 'FOO=1 npm test', '"" npm test', '"  " npm test']) {
+    assert.ok(commandArgv(bad).error, bad);
+  }
+});
+
+test('Windows npm and npx run through Node, and other scripts are refused', () => {
+  const exec = 'C:\\Program Files\\nodejs\\node.exe';
+  const cliFor = (name) => `C:\\Program Files\\nodejs\\node_modules\\npm\\bin\\${name}-cli.js`;
+  assert.deepEqual(windowsCommand(['npm', 'test'], exec, cliFor), { program: exec, args: [cliFor('npm'), 'test'], error: null });
+  assert.deepEqual(windowsCommand(['NPX.CMD', 'vitest', '--run'], exec, cliFor), { program: exec, args: [cliFor('npx'), 'vitest', '--run'], error: null });
+  assert.match(windowsCommand(['npm', 'ci'], exec, () => null).error, /cannot find the npm command/);
+  assert.match(windowsCommand(['tool.cmd', 'x'], exec, cliFor).error, /needs a shell/);
+  assert.match(windowsCommand(['tool.bat'], exec, cliFor).error, /needs a shell/);
+  assert.deepEqual(windowsCommand(['node', 'x.js'], exec, cliFor), { program: 'node', args: ['x.js'], error: null });
+});
+
+test('shell syntax in install or test commands is rejected', () => {
+  for (const bad of ['npm test; touch x', 'npm test && touch x', 'npm test | cat', 'npm test > out', 'npm $(id)', 'npm `id`', 'npm test\n', 'FOO=1 npm test']) {
+    assert.match(change((s) => { s.commands.test = bad; }), /commands\.test must be a simple command/);
+  }
+  assert.match(change((s) => { s.commands.install = 'npm ci && curl example.com' }), /commands\.install must be a simple command/);
+});
+
 test('malformed input reports errors instead of crashing', () => {
   for (const bad of [null, 5, {}, { version: 3 }, { version: 3, requirements: 'no', tasks: {} }]) assert.ok(validateSpec(bad, packs).errors.length);
 });
@@ -114,6 +142,20 @@ test('reformatting does not change the approval', () => {
   const s = example();
   s.project = Object.fromEntries(Object.entries(s.project).reverse());
   assert.equal(errors(s), '');
+});
+
+test('approval fingerprints are SHA-256, not a 53-bit hash', () => {
+  assert.equal(fingerprint('abc'), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+  for (const text of ['', 'hello', 'é', '{"a":1}']) assert.match(fingerprint(text), /^[0-9a-f]{64}$/);
+  assert.notEqual(fingerprint('abc'), fingerprint('abd'));
+  // Cross-check the hand-written hash against Node for padding and multi-block inputs.
+  for (const text of ['a'.repeat(55), 'a'.repeat(56), 'a'.repeat(63), 'a'.repeat(64), 'a'.repeat(65), 'a'.repeat(1000), 'é'.repeat(70), 'x'.repeat(119), 'x'.repeat(120)]) {
+    assert.equal(fingerprint(text), createHash('sha256').update(text, 'utf8').digest('hex'), `length ${text.length}`);
+  }
+  assert.equal(errors(example()), '');
+  const old = example();
+  old.approval.items = Object.fromEntries(Object.entries(old.approval.items).map(([k, v]) => [k, v.slice(0, 14)]));
+  assert.match(errors(old), /changed after the owner approved/);
 });
 
 test('work cannot start before approval', () => {
@@ -249,6 +291,77 @@ test('end to end: a malformed test report fails cleanly', () => {
     assert.equal(r.code, 1);
     assert.match(r.out, /cannot read test results/i);
     assert.doesNotMatch(r.out, /\n\s+at /);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('end to end: quoted arguments run without a shell', () => {
+  const dir = project(testsFor(idsOfTask(example(), 'T1')), (s) => {
+    s.commands.install = 'node -e "process.exit(0)"';
+  });
+  try {
+    assert.equal(cli(dir, 'approve', '--by', 'Sam').code, 0);
+    setDone(dir);
+    const r = cli(dir, 'ci');
+    assert.equal(r.code, 0, r.out);
+    assert.match(r.out, /> install: node -e "process\.exit\(0\)"/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('end to end: a blank install line is skipped, not run', () => {
+  const dir = project(testsFor(idsOfTask(example(), 'T1')), (s) => {
+    s.commands.install = '   ';
+  });
+  try {
+    assert.equal(cli(dir, 'approve', '--by', 'Sam').code, 0);
+    setDone(dir);
+    const r = cli(dir, 'ci');
+    assert.equal(r.code, 0, r.out);
+    assert.doesNotMatch(r.out, /> install:/);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('end to end: shell syntax never runs', () => {
+  const marker = 'shell-injection-marker';
+  const dir = project(testsFor(idsOfTask(example(), 'T1')), (s) => {
+    s.commands.install = `node --version; touch ${marker}`;
+  });
+  try {
+    cli(dir, 'approve', '--by', 'Sam');
+    setDone(dir);
+    const r = cli(dir, 'ci');
+    assert.equal(r.code, 1);
+    assert.match(r.out, /commands\.install must be a simple command/);
+    assert.ok(!existsSync(join(dir, marker)), 'shell part must not run');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('end to end (Windows): npm and npx run through Node without a shell', { skip: process.platform !== 'win32' }, () => {
+  for (const tool of ['npm', 'npx']) {
+    const dir = project(testsFor(idsOfTask(example(), 'T1')), (s) => {
+      s.commands.install = `${tool} --version`;
+    });
+    try {
+      assert.equal(cli(dir, 'approve', '--by', 'Sam').code, 0);
+      setDone(dir);
+      const r = cli(dir, 'ci');
+      assert.equal(r.code, 0, r.out);
+      assert.match(r.out, new RegExp(`> install: ${tool} --version`));
+      assert.match(r.out, /\d+\.\d+\.\d+/);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+});
+
+test('end to end (Windows): a .cmd command is refused before the test command runs', { skip: process.platform !== 'win32' }, () => {
+  const dir = project(testsFor(idsOfTask(example(), 'T1')), (s) => {
+    s.commands.install = 'tool.cmd';
+  });
+  try {
+    assert.equal(cli(dir, 'approve', '--by', 'Sam').code, 0);
+    setDone(dir);
+    const r = cli(dir, 'ci');
+    assert.equal(r.code, 1);
+    assert.match(r.out, /needs a shell/);
+    assert.ok(!existsSync(join(dir, 'test-results.xml')), 'the test command must not run');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

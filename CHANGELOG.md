@@ -4,6 +4,9 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) pr
 
 ## [Unreleased]
 ### Security
+- Spec designer commands (`commands.install`, `commands.test`) now run without a shell: they are split into a program and arguments, and shell syntax (operators, pipes, redirection, substitutions, `NAME=value` prefixes) is rejected. On Windows, `npm`/`npx` run through Node directly instead of a `.cmd` shim.
+- Kit approval fingerprints now use SHA-256 instead of a 53-bit hash. Approvals written by earlier v3 kits show as "changed after the owner approved" and need `approve` again. Fingerprints detect edits but are not signatures or proof of identity; the kit docs now say so.
+- The checker website build ships a hash-based Content-Security-Policy: only the built inline script and style can run, and the page cannot load code or send data over the network. The build fails if a style attribute or inline event handler appears.
 - MCP and Runtime API profile answers are confined to `profile.json`/`profile.draft.json` under the project root (no absolute paths, `..`, symlinks or `.vld/`), restricted to known question fields (closing a prototype-pollution path), never echo parse-error content, and the Runtime API needs a dated waiver to lower a risk flag. Sign-off reads use own-property checks.
 - GitHub merge gates count only `OWNER`/`MEMBER`/`COLLABORATOR` approvals, use each reviewer's latest decisive review and block on an outstanding change request, refuse merge-enabled plans with no required checks, and accept app-pinned `{ name, appId|appSlug }` required checks.
 - `vld workflow complete` requires `--actor` for approval steps, records the actor, and refuses self-approval by the agent-handoff actor or an agent-looking identity.
@@ -15,6 +18,7 @@ This project follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) pr
 
 ### Added
 
+- Kit selftest now runs in the portable CI smoke lane on macOS and Windows. The Windows-only end-to-end tests run real `npm --version` and `npx --version` through Node and check that a `.cmd` command is refused.
 - `kit/` version 3: one `spec.json` with all documents rendered from it, a committed single-file prompt, discipline and data cross-checks, proof per finished slice with a release mode, and CI that needs no editing. Breaking: version 2 specs must be converted.
 - Checker website under `site/`: browser-based check, approval, document preview and starter-kit download using the same engine as the kit, with a CI typecheck, build and test job.
 - Intake: everyday health wording (children's allergies, insulin tracking) is now surfaced as personal and regulated data.

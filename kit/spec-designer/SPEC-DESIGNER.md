@@ -157,6 +157,11 @@ If you can run commands, start with `node spec-designer/tools/spec.mjs new --sur
   - Vitest: as above
   - pytest: `pytest --junitxml=test-results.xml` (name tests `test_ac_REQ_1_1_...`)
   - Node: `node --test --test-reporter=junit --test-reporter-destination=test-results.xml`
+- **Command rules:** `install` and `test` run as a program plus arguments, with no shell.
+  - Quotes group an argument that has spaces; backslash is an ordinary character.
+  - Shell operators, pipes, redirection, substitutions, line breaks and `NAME=value` prefixes are rejected, even inside quotes.
+  - A blank `install` is skipped.
+  - On Windows, `npm` and `npx` work; other `.cmd`/`.bat` programs are refused, so use a Node entry point instead.
 - Leave `approval` as `null`.
 
 ## If your answer is long
@@ -186,6 +191,8 @@ Then run the check (`node spec-designer/tools/spec.mjs check`) and fix every err
 Show one page: what version 1 does, what it will not do, the rules, the protections switched on, every "no" answer, cost, assumptions and the build plan. Ask the owner to read the "no" answers again.
 
 Only the owner approves: run `node spec-designer/tools/spec.mjs approve --by "Name"` with the owner's name and permission. Then `render`.
+
+Approval stores a SHA-256 fingerprint of each part of the spec (not progress). `check` uses it to show what changed after approval. It is not a signature and does not prove who approved: anyone with write access to the files can approve again. Review changes to `specs/spec.json` before building.
 
 For `critical` products, say plainly: a qualified person should review money handling, sensitive data, safety behaviour or tenant separation before real use.
 
