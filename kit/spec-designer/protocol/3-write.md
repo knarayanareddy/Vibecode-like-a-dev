@@ -43,6 +43,11 @@ If you can run commands, start with `node spec-designer/tools/spec.mjs new --sur
   - Vitest: as above
   - pytest: `pytest --junitxml=test-results.xml` (name tests `test_ac_REQ_1_1_...`)
   - Node: `node --test --test-reporter=junit --test-reporter-destination=test-results.xml`
+- **Command rules:** `install` and `test` run as a program plus arguments, with no shell.
+  - Quotes group an argument that has spaces; backslash is an ordinary character.
+  - Shell operators, pipes, redirection, substitutions, line breaks and `NAME=value` prefixes are rejected, even inside quotes.
+  - A blank `install` is skipped.
+  - On Windows, `npm` and `npx` work; other `.cmd`/`.bat` programs are refused, so use a Node entry point instead.
 - Leave `approval` as `null`.
 
 ## If your answer is long

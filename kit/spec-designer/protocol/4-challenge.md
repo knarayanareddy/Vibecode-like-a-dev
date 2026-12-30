@@ -19,4 +19,6 @@ Show one page: what version 1 does, what it will not do, the rules, the protecti
 
 Only the owner approves: run `node spec-designer/tools/spec.mjs approve --by "Name"` with the owner's name and permission. Then `render`.
 
+Approval stores a SHA-256 fingerprint of each part of the spec (not progress). `check` uses it to show what changed after approval. It is not a signature and does not prove who approved: anyone with write access to the files can approve again. Review changes to `specs/spec.json` before building.
+
 For `critical` products, say plainly: a qualified person should review money handling, sensitive data, safety behaviour or tenant separation before real use.

@@ -36,7 +36,7 @@ Tagging a version (`v1.0.0`) runs the release check.
 ## What the checks prove, and what they do not
 - `check`: the plan is complete and consistent with your answers. It cannot tell whether your answers are true or your decisions are wise.
 - `ci`: a test named after each criterion ran and passed. It cannot tell whether that test is a good test.
-- Approval: notices edits made after you approved. Someone with access to the files can re-approve, so review changes to `spec.json`.
+- Approval: stores SHA-256 fingerprints and flags edits made after you approved. It is not a signature and does not prove who approved; someone with file access can approve again, so review changes to `spec.json`.
 - None of this replaces trying the product, or a qualified reviewer for money, sensitive data or safety.
 
 ## Upgrading from the version 2 kit

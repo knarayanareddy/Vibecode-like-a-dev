@@ -1,12 +1,13 @@
 // node --test spec-designer/tools/selftest.mjs
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { approve, bundle, changedSinceApproval, commandArgv, PROTOCOL, proveSpec, readTestReport, renderPacket, scaffoldSpec, suggestFlags, tagsIn, validateSpec, windowsCommand } from './engine.mjs';
+import { approve, bundle, changedSinceApproval, commandArgv, fingerprint, PROTOCOL, proveSpec, readTestReport, renderPacket, scaffoldSpec, suggestFlags, tagsIn, validateSpec, windowsCommand } from './engine.mjs';
 
 const home = fileURLToPath(new URL('..', import.meta.url));
 const read = (p) => readFileSync(join(home, p), 'utf8');
@@ -141,6 +142,20 @@ test('reformatting does not change the approval', () => {
   const s = example();
   s.project = Object.fromEntries(Object.entries(s.project).reverse());
   assert.equal(errors(s), '');
+});
+
+test('approval fingerprints are SHA-256, not a 53-bit hash', () => {
+  assert.equal(fingerprint('abc'), 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad');
+  for (const text of ['', 'hello', 'é', '{"a":1}']) assert.match(fingerprint(text), /^[0-9a-f]{64}$/);
+  assert.notEqual(fingerprint('abc'), fingerprint('abd'));
+  // Cross-check the hand-written hash against Node for padding and multi-block inputs.
+  for (const text of ['a'.repeat(55), 'a'.repeat(56), 'a'.repeat(63), 'a'.repeat(64), 'a'.repeat(65), 'a'.repeat(1000), 'é'.repeat(70), 'x'.repeat(119), 'x'.repeat(120)]) {
+    assert.equal(fingerprint(text), createHash('sha256').update(text, 'utf8').digest('hex'), `length ${text.length}`);
+  }
+  assert.equal(errors(example()), '');
+  const old = example();
+  old.approval.items = Object.fromEntries(Object.entries(old.approval.items).map(([k, v]) => [k, v.slice(0, 14)]));
+  assert.match(errors(old), /changed after the owner approved/);
 });
 
 test('work cannot start before approval', () => {
@@ -317,6 +332,36 @@ test('end to end: shell syntax never runs', () => {
     assert.equal(r.code, 1);
     assert.match(r.out, /commands\.install must be a simple command/);
     assert.ok(!existsSync(join(dir, marker)), 'shell part must not run');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('end to end (Windows): npm and npx run through Node without a shell', { skip: process.platform !== 'win32' }, () => {
+  for (const tool of ['npm', 'npx']) {
+    const dir = project(testsFor(idsOfTask(example(), 'T1')), (s) => {
+      s.commands.install = `${tool} --version`;
+    });
+    try {
+      assert.equal(cli(dir, 'approve', '--by', 'Sam').code, 0);
+      setDone(dir);
+      const r = cli(dir, 'ci');
+      assert.equal(r.code, 0, r.out);
+      assert.match(r.out, new RegExp(`> install: ${tool} --version`));
+      assert.match(r.out, /\d+\.\d+\.\d+/);
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  }
+});
+
+test('end to end (Windows): a .cmd command is refused before the test command runs', { skip: process.platform !== 'win32' }, () => {
+  const dir = project(testsFor(idsOfTask(example(), 'T1')), (s) => {
+    s.commands.install = 'tool.cmd';
+  });
+  try {
+    assert.equal(cli(dir, 'approve', '--by', 'Sam').code, 0);
+    setDone(dir);
+    const r = cli(dir, 'ci');
+    assert.equal(r.code, 1);
+    assert.match(r.out, /needs a shell/);
+    assert.ok(!existsSync(join(dir, 'test-results.xml')), 'the test command must not run');
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
